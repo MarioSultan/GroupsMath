@@ -1,558 +1,728 @@
+"""Finitely presented groups for GroupsMath.
+
+Words are written with lowercase letters for generators and uppercase letters
+for their inverses ("A" is a^-1). The parser also understands powers "a^3",
+"a^{-1}", parentheses "(ab)^2", commutators "[a,b]" and equations "ab = ba".
+The letter e (and "1") always means the identity.
+
+The engine is Todd-Coxeter coset enumeration. The word problem is undecidable
+in general, so an enumeration can fail for infinite (or very large) groups.
+"""
+import re
+from itertools import product
+
 from .core import *
-from .core import __errorcolor__
-from collections import deque
+from .core import __errorcolor__, _subset, _reset_renaming, _subgroup_generated_by
 
 #################### WARNINGS ####################
 
 print("\033[33m[!] WARNING: The library 'groupsmath.presentations' is under development and it might produce errors.\033[0m")
 
+_LETTERS = "abcdfghijklmnopqrstuvwxyz"      # every lowercase letter except e
 
-#################### PRESENTATIONS ####################
 
-class Word():
+#################### EXCEPTIONS ####################
 
-    def __init__(self,word,_skip_validation=False):
+class EnumerationError(OverflowError):
+    """Coset enumeration exceeded its limit."""
 
-        if type(word)!=str:
-            raise ValueError (__errorcolor__+"The word has to be a string.")
+class InfiniteGroupError(EnumerationError):
+    """The group has been proven to be infinite."""
 
-        l = []
 
-        if word=="" or word=="e":
-            word = ""
+#################### WORDS ####################
 
-        for i in word:
-            l.append(i)
-            if i not in "qwrtyuiopasdfghjklzxcvbnmQWRTYUIOPASDFGHJKLZXCVBNM":
-                raise ValueError (__errorcolor__+"The word must consist of Latin characters except the letters e/E.")
-        
-        self.word = word
-        self.characters = l
+def _free_reduce(s):
+    stack = []
+    for c in s:
+        if stack and stack[-1] == c.swapcase():
+            stack.pop()
+        else:
+            stack.append(c)
+    return "".join(stack)
 
-    def __mul__(self,other):
-        o = other if isinstance(other, Word) else Word(other)
-        return Word(self.word+o.word)
+def _invert(s):
+    return s[::-1].swapcase()
 
-    def __rmul__(self,other):
-        o = other if isinstance(other, Word) else Word(other)
-        return Word(o.word+self.word)
+def _parse(text):
+    """Turns an expression such as "[a,b]^2 c^-1" into a freely reduced string."""
+    tokens = re.findall(r"\^\s*\{\s*-?\d+\s*\}|\^\s*-?\d+|\S", text)
+    pos = 0
 
-    def __pow__(self,n):
-        if n==0:
-            return Word("e")
-        elif n>0:
-            return Word(self.word*n)
-        elif n<0:
-            return Word(self.inverse().word*-n)
+    def expression(stop):
+        nonlocal pos
+        out = ""
+        while pos < len(tokens) and tokens[pos] not in stop:
+            t = tokens[pos]
+            pos += 1
+            if t == "*":
+                continue
+            if t == "(":
+                atom = expression(")")
+                expect(")")
+            elif t == "[":
+                x = expression(",")
+                expect(",")
+                y = expression("]")
+                expect("]")
+                atom = x + y + _invert(x) + _invert(y)
+            elif t in ("e", "1"):
+                atom = ""
+            elif len(t) == 1 and t.lower() in _LETTERS:
+                atom = t
+            else:
+                raise ValueError(__errorcolor__ + f"Unexpected '{t}' in word '{text}'")
+            while pos < len(tokens) and tokens[pos].startswith("^") and len(tokens[pos]) > 1:
+                k = int(tokens[pos].strip("^ {}"))
+                atom = atom * k if k >= 0 else _invert(atom) * -k
+                pos += 1
+            out += atom
+        return out
 
-    def __eq__(self,other):
-        if not isinstance(other, Word):
-            return NotImplemented
-        return self.word == other.word
+    def expect(symbol):
+        nonlocal pos
+        if pos >= len(tokens) or tokens[pos] != symbol:
+            raise ValueError(__errorcolor__ + f"Missing '{symbol}' in word '{text}'")
+        pos += 1
+
+    result = expression("")
+    return _free_reduce(result)
+
+def _compact(s):
+    """"aaBabab" -> readable form such as "a^{2}b^{-1}..." or "(ab)^{3}"."""
+    if not s:
+        return "e"
+    n = len(s)
+    for p in range(2, n // 2 + 1):
+        if n % p == 0 and s == s[:p] * (n // p) and len(set(s[:p])) > 1:
+            return f"({_compact(s[:p])})^{{{n // p}}}"
+    out = ""
+    for match in re.finditer(r"(.)\1*", s):
+        c, k = match.group(1), len(match.group(0))
+        if c.isupper():
+            k = -k
+        out += c.lower() if k == 1 else f"{c.lower()}^{{{k}}}"
+    return out
+
+
+class Word:
+    """A freely reduced word in a free group."""
+
+    def __init__(self, word="", _skip_validation=False):
+        if isinstance(word, Word):
+            word = word.word
+        if not isinstance(word, str):
+            raise ValueError(__errorcolor__ + "The word has to be a string.")
+        self.word = word if _skip_validation else _parse(word)
+        self.characters = list(self.word)
+
+    def __mul__(self, other):
+        return Word(_free_reduce(self.word + Word(other).word), True)
+
+    def __rmul__(self, other):
+        return Word(other) * self
+
+    def __pow__(self, n):
+        base = self.word if n >= 0 else _invert(self.word)
+        return Word(_free_reduce(base * abs(n)), True)
+
+    def inverse(self):
+        return Word(_invert(self.word), True)
 
     def __invert__(self):
         return self.inverse()
 
-    def __len__(self):
-        return len(self.word)
-
-    def __str__(self):
-        if self.word=="":
-            return "e"
-        return self.word
+    def __eq__(self, other):
+        if not isinstance(other, Word):
+            return NotImplemented
+        return self.word == other.word
 
     def __hash__(self):
         return hash(self.word)
 
-    def inverse(self):
+    def __len__(self):
+        return len(self.word)
 
-        def _invert(a):
-            if a in "qwrtyuiopasdfghjklzxcvbnm":
-                return a.upper()
-            else:
-                return a.lower()
+    def compact(self):
+        return _compact(self.word)
 
-        if self.word=="":
-            return self
+    def __str__(self):
+        return self.word or "e"
 
-        I = ""
-        n = len(self)
+    def __repr__(self):
+        return f"Word('{self}')"
 
-        for i in range(n):
-            I+= _invert(self.word[n-i-1])
 
-        return Word(I)
+#################### TODD-COXETER ####################
 
-''' Revisar por si aparecen errores '''
+def _todd_coxeter(ngens, relators, subgroup, max_cosets):
+    """
+    HLT coset enumeration. Column 2i is generator i and 2i+1 its inverse.
+    Returns the coset table, renumbered in shortlex order (coset 0 = subgroup),
+    together with the shortest word reaching each coset.
+    """
+    ncols = 2 * ngens
+    table = [[None] * ncols]
+    parent = [0]
+
+    def find(c):
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+
+    def define(c, x):
+        if len(table) >= max_cosets:
+            raise EnumerationError(
+                __errorcolor__ + f"Enumeration exceeded {max_cosets} cosets: the group "
+                "(or index) may be infinite, or you need a larger max_cosets.")
+        d = len(table)
+        table.append([None] * ncols)
+        parent.append(d)
+        table[c][x] = d
+        table[d][x ^ 1] = c
+
+    def coincidence(a, b):
+        dead = []
+
+        def merge(i, j):
+            i, j = find(i), find(j)
+            if i != j:
+                i, j = min(i, j), max(i, j)
+                parent[j] = i
+                dead.append(j)
+
+        merge(a, b)
+        for g in dead:              # the list grows while it is traversed
+            for x in range(ncols):
+                d = table[g][x]
+                if d is None:
+                    continue
+                table[d][x ^ 1] = None
+                m, n = find(g), find(d)
+                if table[m][x] is not None:
+                    merge(n, table[m][x])
+                elif table[n][x ^ 1] is not None:
+                    merge(m, table[n][x ^ 1])
+                else:
+                    table[m][x] = n
+                    table[n][x ^ 1] = m
+
+    def scan_and_fill(c, w):
+        f, i, b, j = c, 0, c, len(w) - 1
+        while True:
+            while i <= j and table[f][w[i]] is not None:
+                f, i = table[f][w[i]], i + 1
+            if i > j:
+                if f != b:
+                    coincidence(f, b)
+                return
+            while j >= i and table[b][w[j] ^ 1] is not None:
+                b, j = table[b][w[j] ^ 1], j - 1
+            if j < i:
+                coincidence(f, b)
+                return
+            if j == i:
+                table[f][w[i]] = b
+                table[b][w[i] ^ 1] = f
+                return
+            define(f, w[i])
+
+    for w in subgroup:
+        if w:
+            scan_and_fill(0, w)
+    c = 0
+    while c < len(table):
+        for w in relators:
+            if parent[c] != c:
+                break
+            scan_and_fill(c, w)
+        if parent[c] == c:
+            for x in range(ncols):
+                if table[c][x] is None:
+                    define(c, x)
+        c += 1
+
+    # Compress and renumber by breadth-first search
+    order, number, words = [0], {0: 0}, [()]
+    for i, c in enumerate(order):
+        for x in range(ncols):
+            d = find(table[c][x])
+            if d not in number:
+                number[d] = len(order)
+                order.append(d)
+                words.append(words[i] + (x,))
+    return [[number[find(d)] for d in table[c]] for c in order], words
+
+
+def _smith_invariants(rows, ncols):
+    """Invariant factors of Z^ncols / <rows>. A 0 stands for a factor Z."""
+    m = [list(r) for r in rows if any(r)]
+    diagonal = []
+    while m and m[0]:
+        nonzero = [(abs(v), i, j) for i, r in enumerate(m) for j, v in enumerate(r) if v]
+        if not nonzero:
+            break
+        _, i, j = min(nonzero)
+        p = m[i][j]
+        for k in range(len(m)):                 # clear the pivot column
+            if k != i:
+                q = m[k][j] // p
+                m[k] = [a - q * b for a, b in zip(m[k], m[i])]
+        for l in range(len(m[0])):              # clear the pivot row
+            if l != j:
+                q = m[i][l] // p
+                for r in m:
+                    r[l] -= q * r[j]
+        if any(m[i][l] for l in range(len(m[0])) if l != j) or \
+           any(m[k][j] for k in range(len(m)) if k != i):
+            continue                            # smaller remainders: pivot again
+        bad = next((r for r in m if any(v % p for v in r)), None)
+        if bad is not None:                     # the pivot must divide everything
+            m[i] = [a + b for a, b in zip(m[i], bad)]
+            continue
+        diagonal.append(abs(p))
+        m = [r[:j] + r[j + 1:] for k, r in enumerate(m) if k != i]
+    return [d for d in diagonal if d > 1] + [0] * (ncols - len(diagonal))
+
+
+#################### PRESENTED GROUPS ####################
 
 class PresentedGroup(Group):
+    """
+    Group given by generators and relations.
 
-    def __init__(self, generators: list, relations: list):
+        G = PresentedGroup("r,s", ["r^4", "s^2", "srs = r^-1"])
+        G = PresentedGroup.from_string("<a,b | a^2, b^3, (ab)^5>")
 
-        # ---------------------------------------------------------
-        # 1. GENERADORES
-        # ---------------------------------------------------------
+    Elements are strings in shortlex normal form, such as "e" or "a^{2}b".
+    Every method of CayleyGroup (center, subgroups, hasse_diagram...) is also
+    available when the group is finite.
+    """
 
-        self.generators_names = []
-
-        for g in generators:
-            g_str = str(g).strip()
-
-            if len(g_str) != 1 or not g_str.islower() or not g_str.isalpha():
-                raise ValueError(
-                    __errorcolor__ +
-                    f"Generators must be single lowercase Latin letters. Invalid: '{g}'"
-                )
-
-            if g_str in self.generators_names:
-                raise ValueError(
-                    __errorcolor__ +
-                    f"Duplicate generator: '{g_str}'"
-                )
-
-            self.generators_names.append(g_str)
-
-        # a <-> A
-        self.inverses_map = {
-            g: g.upper()
-            for g in self.generators_names
-        }
-
-        self.inverses_map.update({
-            g.upper(): g
-            for g in self.generators_names
-        })
-
-        # ---------------------------------------------------------
-        # 2. RELACIONES
-        # ---------------------------------------------------------
+    def __init__(self, generators, relations=(), max_cosets=200_000):
+        if isinstance(generators, str):
+            generators = (
+                re.findall(r"[^\s,]+", generators)
+                if ("," in generators or " " in generators or "\t" in generators)
+                else list(generators)
+            )
+        names = [str(g).strip() for g in generators]
+        for g in names:
+            if len(g) != 1 or g not in _LETTERS:
+                raise ValueError(__errorcolor__ + "Generators must be single lowercase "
+                                 f"Latin letters other than 'e'. Invalid: '{g}'")
+        if len(set(names)) != len(names):
+            raise ValueError(__errorcolor__ + "Duplicate generator.")
+        self.generators_names = names
+        self.max_cosets = max_cosets
+        self._columns = {}
+        for i, g in enumerate(names):
+            self._columns[g] = 2 * i
+            self._columns[g.upper()] = 2 * i + 1
 
         self.relations = []
+        if isinstance(relations, str):
+            relations = [relations]
+        for relation in relations:
+            sides = str(relation).split("=")
+            words = [self._to_word(s) for s in sides]
+            if len(words) == 1:
+                words.append(Word())
+            for left, right in zip(words, words[1:]):
+                relator = left * right.inverse()
+                if relator.word and relator not in self.relations:
+                    self.relations.append(relator)
 
-        for r in relations:
-
-            w = r if isinstance(r, Word) else Word(str(r))
-
-            self._validate_word_alphabet(w)
-
-            # Las relaciones se almacenan libremente reducidas.
-            w = self._free_reduce(w)
-
-            self.relations.append(w)
-
-        # ---------------------------------------------------------
-        # 3. CACHE
-        # ---------------------------------------------------------
-
+        self._data = None       # (coset table, words, names)
         self._cayley_cache = None
 
+    # ----------------------------- constructors -----------------------------
 
-    # =============================================================
-    # VALIDACIÓN
-    # =============================================================
+    @classmethod
+    def from_string(cls, text, **kwargs):
+        """Reads "<a,b | a^2, b^3, (ab)^5>"."""
+        body = text.strip().strip("<>〈〉⟨⟩")
+        gens, _, rels = body.partition("|")
+        relations, depth, current = [], 0, ""
+        for c in rels:                  # commas inside [a,b] do not separate
+            depth += (c in "([") - (c in ")]")
+            if c == "," and depth == 0:
+                relations.append(current)
+                current = ""
+            else:
+                current += c
+        relations.append(current)
+        return cls(gens, [r for r in relations if r.strip()], **kwargs)
 
-    def _validate_word_alphabet(self, word: Word):
+    @classmethod
+    def from_group(cls, group):
+        """Finds a presentation of a finite CayleyGroup or ExplicitGroup."""
+        G = group.toCayleyGroup() if hasattr(group, "toCayleyGroup") else group
+        gens = [G._dict[g] for g in G.generators()]
+        if len(gens) > len(_LETTERS):
+            raise ValueError(__errorcolor__ + "Too many generators.")
+        letters = _LETTERS[:len(gens)]
+        identity = G._dict[G.identity()]
+        words, queue, candidates = {identity: ""}, [identity], []
+        for x in queue:
+            for letter, g in zip(letters, gens):
+                y = G.cayley[x][g]
+                if y not in words:
+                    words[y] = words[x] + letter
+                    queue.append(y)
+        # Cyclically reduced loops of the Cayley graph, plus powers of short words
+        for x in queue:
+            for letter, g in zip(letters, gens):
+                r = _free_reduce(words[x] + letter + _invert(words[G.cayley[x][g]]))
+                while len(r) > 1 and r[0] == r[-1].swapcase():
+                    r = r[1:-1]
+                if r:
+                    candidates.append(r)
+        orders = G.element_orders()
+        short = list(letters) + [a + b for a in letters for b in letters if a < b]
+        for w in short:
+            x = identity
+            for c in w:
+                x = G.cayley[x][gens[letters.index(c)]]
+            candidates.append(w * orders[x])
+        candidates.sort(key=lambda r: (len(r), r))
 
-        valid_chars = (
-            set(self.generators_names)
-            |
-            set(self.inverses_map.keys())
-        )
+        limit = 30 * G.order() + 200
 
-        for char in word.word:
+        def presents(relators):
+            try:
+                return cls(letters, relators, max_cosets=limit).order() == G.order()
+            except EnumerationError:
+                return False
 
-            if char not in valid_chars:
+        chosen = []
+        for r in candidates:
+            if presents(chosen):
+                break
+            try:    # skip relators that already follow from the chosen ones
+                if cls(letters, chosen, max_cosets=limit).reduce(r) == "e":
+                    continue
+            except EnumerationError:
+                pass
+            chosen.append(r)
+        for r in sorted(chosen, key=len, reverse=True):     # drop redundant ones
+            rest = [s for s in chosen if s != r]
+            if presents(rest):
+                chosen = rest
+        return cls(letters, chosen)
 
-                raise ValueError(
-                    __errorcolor__ +
-                    f"Character '{char}' in word '{word}' "
-                    f"is not a valid generator for this group."
-                )
+    @classmethod
+    def free(cls, rank):
+        return cls(_LETTERS[:rank])
 
+    @classmethod
+    def abelian(cls, *orders):
+        """Product of cyclic groups; order 0 means Z."""
+        g = _LETTERS[:len(orders)]
+        rels = [f"{x}^{n}" for x, n in zip(g, orders) if n]
+        rels += [f"[{x},{y}]" for i, x in enumerate(g) for y in g[i + 1:]]
+        return cls(g, rels)
 
-    def _to_word(self, element) -> Word:
+    @classmethod
+    def cyclic(cls, n):
+        return cls("r", [f"r^{n}"])
 
-        if isinstance(element, Word):
-            w = element
+    @classmethod
+    def dihedral(cls, n):
+        """Dihedral group of order 2n."""
+        return cls("r,s", [f"r^{n}", "s^2", "(sr)^2"])
 
-        elif isinstance(element, str):
-            w = Word(element)
+    @classmethod
+    def dicyclic(cls, n):
+        """Dicyclic group of order 4n (n = 2 gives the quaternion group)."""
+        return cls("a,x", [f"a^{2 * n}", f"x^2 = a^{n}", "x^-1 a x = a^-1"])
 
-        else:
-            raise TypeError(
-                __errorcolor__ +
-                f"Element must be a Word or str, "
-                f"got {type(element).__name__}"
-            )
+    @classmethod
+    def quaternion(cls):
+        return cls.dicyclic(2)
 
-        self._validate_word_alphabet(w)
+    @classmethod
+    def symmetric(cls, n):
+        """Coxeter presentation of S_n (the generators are adjacent swaps)."""
+        g = _LETTERS[:n - 1]
+        rels = [f"{x}^2" for x in g]
+        for i in range(len(g)):
+            for j in range(i + 1, len(g)):
+                rels.append(f"({g[i]}{g[j]})^{3 if j == i + 1 else 2}")
+        return cls(g, rels)
 
+    @classmethod
+    def triangle(cls, l, m, n):
+        """Von Dyck group <a,b | a^l, b^m, (ab)^n>."""
+        return cls("a,b", [f"a^{l}", f"b^{m}", f"(ab)^{n}"])
+
+    # ------------------------------- internals ------------------------------
+
+    def _to_word(self, element):
+        if not isinstance(element, (str, Word)):
+            raise TypeError(__errorcolor__ + f"Element must be a Word or str, got {type(element).__name__}")
+        w = Word(element)
+        for c in w.word:
+            if c not in self._columns:
+                raise ValueError(__errorcolor__ + f"'{c}' is not a generator of this group.")
         return w
 
-
-    # =============================================================
-    # REDUCCIÓN LIBRE
-    # =============================================================
-
-    def _free_reduce(self, word: Word) -> Word:
-        """
-        Reduce libremente una palabra eliminando pares xx^{-1}
-        y x^{-1}x.
-
-        Ejemplo:
-
-            aAbB -> e
-            abBA -> e
-            a b B a -> aa
-        """
-
-        stack = []
-
-        for char in word.word:
-
-            if stack and self.inverses_map.get(stack[-1]) == char:
-                stack.pop()
-
-            else:
-                stack.append(char)
-
-        return Word(
-            "".join(stack),
-            _skip_validation=True
-        )
-
-
-    # =============================================================
-    # RELACIONES
-    # =============================================================
-
-    def _relation_rules(self):
-        """
-        Construye reglas de reescritura a partir de las relaciones.
-
-        Para una relación:
-
-            r = x1 x2 ... xn = e
-
-        se generan:
-
-        1. El relator y su inverso:
-            r -> e
-            r^-1 -> e
-
-        2. Reglas derivadas aislando cada generador/inverso.
-
-        Por ejemplo:
-
-            aaa = e
-
-        implica:
-
-            A = aa
-
-        y, para obtener una forma normal más corta:
-
-            aa -> A
-        """
-
-        rules = []
-
-        for relation in self.relations:
-
-            relation = self._free_reduce(relation)
-
-            if len(relation) == 0:
-                continue
-
-            s = relation.word
-            n = len(s)
-
-            # ---------------------------------------------------------
-            # 1. RELATOR Y SU INVERSO
-            # ---------------------------------------------------------
-
-            rules.append((s, ""))
-
-            inverse = relation.inverse().word
-
-            rules.append((inverse, ""))
-
-            # ---------------------------------------------------------
-            # 2. REGLAS DERIVADAS
-            # ---------------------------------------------------------
-
-            for i, char in enumerate(s):
-
-                left = s[:i]
-                right = s[i + 1:]
-
-                # x^{-1} = right * left
-                #
-                # porque:
-                #
-                # left x right = e
-                #
-                # => x^{-1} = right left
-
-                inverse_char = self.inverses_map[char]
-
-                rhs = right + left
-
-                # Regla:
-                #
-                # x^{-1} -> rhs
-                #
-                rules.append((inverse_char, rhs))
-
-                # También podemos utilizar la ecuación
-                #
-                # x = (right left)^{-1}
-                #
-                # y obtener:
-                #
-                # x -> inverse(rhs)
-
-                rhs_inverse = Word(
-                    rhs,
-                    _skip_validation=True
-                ).inverse().word
-
-                rules.append((char, rhs_inverse))
-
-        # -------------------------------------------------------------
-        # 3. ELIMINAR DUPLICADOS
-        # -------------------------------------------------------------
-
-        unique = []
-        seen = set()
-
-        for lhs, rhs in rules:
-
-            if (lhs, rhs) not in seen:
-
-                seen.add((lhs, rhs))
-                unique.append((lhs, rhs))
-
-        return unique
-
-    # =============================================================
-    # REDUCCIÓN MEDIANTE RELACIONES
-    # =============================================================
-    
-    def _relation_reduce_once(self, word):
-        """
-        Aplica una regla de reescritura una sola vez.
-        """
-
-        s = word.word
-
-        for lhs, rhs in self._relation_rules():
-
-            if not lhs:
-                continue
-
-            position = s.find(lhs)
-
-            if position == -1:
-                continue
-
-            left = s[:position]
-            right = s[position + len(lhs):]
-
-            new_word = Word(
-                left + rhs + right,
-                _skip_validation=True
-            )
-
-            new_word = self._free_reduce(new_word)
-
-            # Solo aceptamos reglas que realmente reduzcan
-            # la longitud de la palabra.
-            if len(new_word) < len(word):
-
-                return new_word, True
-
-        return word, False
-
-    def _reduce(self, word: Word) -> Word:
-        """
-        Reducción completa de una palabra.
-
-        Primero realiza reducción libre y posteriormente aplica
-        las relaciones hasta que no puede efectuar más reducciones.
-        """
-
-        word = self._free_reduce(word)
-
+    def _cols(self, w):
+        return [self._columns[c] for c in w.word]
+
+    def _word_from_cols(self, cols):
+        return "".join(self.generators_names[x // 2].upper() if x % 2
+                       else self.generators_names[x // 2] for x in cols)
+
+    def _enumerate(self, subgroup=(), max_cosets=None):
+        return _todd_coxeter(len(self.generators_names),
+                             [self._cols(r) for r in self.relations],
+                             [self._cols(w) for w in subgroup],
+                             max_cosets or self.max_cosets)
+
+    def _solve(self):
+        if self._data is None:
+            if 0 in self.abelian_invariants():
+                raise InfiniteGroupError(__errorcolor__ + "The group is infinite "
+                                         "(its abelianization contains a copy of Z).")
+            table, words = self._enumerate()
+            names = [_compact(self._word_from_cols(w)) for w in words]
+            self._data = (table, words, names)
+        return self._data
+
+    def _trace(self, start, w):
+        table = self._solve()[0]
+        for x in self._cols(w):
+            start = table[start][x]
+        return start
+
+    # ------------------------------ elements --------------------------------
+
+    def reduce(self, element):
+        """Normal form: the shortlex smallest word equal to the element."""
+        w = self._to_word(element)
+        if not self.relations:          # free group
+            return w.compact()
+        return self._solve()[2][self._trace(0, w)]
+
+    def are_equal(self, a, b):
+        return self.reduce(a) == self.reduce(b)
+
+    def operation(self, a, b):
+        return self.reduce(self._to_word(a) * self._to_word(b))
+
+    def identity(self):
+        return "e"
+
+    def inverse(self, a):
+        return self.reduce(~self._to_word(a))
+
+    def element_order(self, a):
+        w = self._cols(self._to_word(a))
+        table = self._solve()[0]
+        c, k = 0, 0
         while True:
+            for x in w:
+                c = table[c][x]
+            k += 1
+            if c == 0:
+                return k
 
-            new_word, changed = self._relation_reduce_once(word)
+    @property
+    def elements(self):
+        return list(self._solve()[2])
 
-            if not changed:
-                return self._free_reduce(word)
-
-            word = self._free_reduce(new_word)
-
-
-    # =============================================================
-    # OPERACIÓN DE GRUPO
-    # =============================================================
-
-    def operation(self, elem1, elem2) -> Word:
-
-        w1 = self._to_word(elem1)
-        w2 = self._to_word(elem2)
-
-        return self._reduce(w1 * w2)
-
-
-    def identity(self) -> Word:
-        return Word("e")
-
-
-    def inverse(self, elem) -> Word:
-
-        w = self._to_word(elem)
-
-        return self._reduce(~w)
-
-
-    def __contains__(self, elem) -> bool:
-
+    def __contains__(self, element):
         try:
-            self._to_word(elem)
+            self._to_word(element)
             return True
-
         except (ValueError, TypeError):
             return False
 
+    # ------------------------------ invariants ------------------------------
 
-    # =============================================================
-    # CONVERSIÓN A CAYLEY GROUP
-    # =============================================================
+    def order(self):
+        return len(self._solve()[0])
 
-    def toCayleyGroup(self, max_elements: int = 1000) -> CayleyGroup:
+    def __len__(self):
+        return self.order()
+
+    def __bool__(self):
+        return True
+
+    def is_finite(self):
+        """True, False, or None when it cannot be decided with max_cosets."""
+        try:
+            self._solve()
+            return True
+        except InfiniteGroupError:
+            return False
+        except EnumerationError:
+            return None
+
+    def abelian_invariants(self):
+        """Invariants of G/[G,G], e.g. [2, 4, 0] means C2 x C4 x Z."""
+        rows = [[r.word.count(g) - r.word.count(g.upper()) for g in self.generators_names]
+                for r in self.relations]
+        return _smith_invariants(rows, len(self.generators_names))
+
+    # ------------------------------ subgroups -------------------------------
+
+    def index(self, generators):
+        """Index of <generators>. It also works in many infinite groups."""
+        return len(self._enumerate([self._to_word(g) for g in generators])[0])
+
+    def coset_action(self, generators):
+        """Permutation of the right cosets of <generators> given by each generator."""
+        table, _ = self._enumerate([self._to_word(g) for g in generators])
+        return {g: tuple(row[2 * i] for row in table)
+                for i, g in enumerate(self.generators_names)}
+
+    def _cayley_subgroup(self, indices):
+        G = self.toCayleyGroup()
+        indices = sorted(indices)       # the identity (index 0) stays first
+        sub = CayleyGroup(_reset_renaming(_subset(G.cayley, indices)),
+                          [G.elements[i] for i in indices], _skip_validation=True)
+        return CayleySubgroup(sub, G)
+
+    def subgroup(self, generators):
+        """The subgroup generated by some words, as a CayleySubgroup."""
+        G = self.toCayleyGroup()
+        gens = [G._dict[self.reduce(g)] for g in generators]
+        return self._cayley_subgroup({0, *_subgroup_generated_by(G.cayley, gens)})
+
+    def normal_closure(self, words):
+        """Smallest normal subgroup containing the words."""
+        conjugates = {c for w in words for c in self.conjugacy_class(w)}
+        return self.subgroup(conjugates)
+
+    def centralizer(self, element):
+        return self.toCayleyGroup().centralizer(self.reduce(element))
+
+    def conjugacy_class(self, element):
+        return self.toCayleyGroup().conjugacy_class(self.reduce(element))
+
+    def commutator(self, a, b):
+        return self.reduce(Word(f"[{self._to_word(a)},{self._to_word(b)}]"))
+
+    def generates(self, subset):
+        return len(self.subgroup(subset)) == self.order()
+
+    def center(self):
+        G = self.toCayleyGroup()
+        return [G.elements[i] for i in G.center()]
+
+    # --------------------------- new presentations --------------------------
+
+    def quotient_by(self, *relations):
+        """Adds relations: G / <<relations>>. Works for infinite groups too."""
+        return PresentedGroup(self.generators_names,
+                              [r.word for r in self.relations] + list(relations),
+                              self.max_cosets)
+
+    def abelianized(self):
+        g = self.generators_names
+        return self.quotient_by(*[f"[{x},{y}]" for i, x in enumerate(g) for y in g[i + 1:]])
+
+    def _joined(self, other):
+        """Generators and relators of both groups, renaming clashing letters."""
+        used = list(self.generators_names)
+        rename = {}
+        for g in other.generators_names:
+            new = g if g not in used else next((c for c in _LETTERS
+                  if c not in used and c not in other.generators_names), None)
+            if new is None:
+                raise ValueError(__errorcolor__ + "Not enough letters.")
+            used.append(new)
+            rename[g], rename[g.upper()] = new, new.upper()
+        second = ["".join(rename[c] for c in r.word) for r in other.relations]
+        return used, [r.word for r in self.relations] + second
+
+    def free_product(self, other):
+        return PresentedGroup(*self._joined(other))
+
+    def direct_product(self, other):
+        gens, rels = self._joined(other)
+        n = len(self.generators_names)
+        rels += [f"[{x},{y}]" for x in gens[:n] for y in gens[n:]]
+        return PresentedGroup(gens, rels)
+
+    # ----------------------------- homomorphisms ----------------------------
+
+    def homomorphisms(self, target, surjective=False, max_search=1_000_000):
         """
-        Construye una representación mediante tabla de Cayley
-        explorando el grupo mediante BFS.
-
-        La enumeración se realiza sobre palabras reducidas
-        módulo las relaciones.
+        All homomorphisms into a finite group, as {generator: image} dicts.
+        This group may be infinite.
         """
+        if isinstance(target, PresentedGroup):
+            H = target.toCayleyGroup()
+        else:
+            H = target.toCayleyGroup() if hasattr(target, "toCayleyGroup") else target
+        n = H.order()
+        if n ** len(self.generators_names) > max_search:
+            raise ValueError(__errorcolor__ + "Search space too large; raise max_search.")
+        e = H._dict[H.identity()]
+        inverse = [row.index(e) for row in H.cayley]
+        relators = [self._cols(r) for r in self.relations]
+        found = []
+        for images in product(range(n), repeat=len(self.generators_names)):
+            values = [v for h in images for v in (h, inverse[h])]
+            for r in relators:
+                x = e
+                for c in r:
+                    x = H.cayley[x][values[c]]
+                if x != e:
+                    break
+            else:
+                if surjective and len({e, *_subgroup_generated_by(H.cayley, images)}) != n:
+                    continue
+                found.append({g: H.elements[h] for g, h in zip(self.generators_names, images)})
+        return found
 
-        if self._cayley_cache is not None:
-            return self._cayley_cache
+    # ------------------------------ conversions -----------------------------
 
-        # Generadores e inversos
-        all_gens = (
-            [Word(g) for g in self.generators_names]
-            +
-            [Word(g.upper()) for g in self.generators_names]
-        )
-
-        # Identidad
-        identity = self.identity()
-
-        discovered = [identity]
-
-        word_to_idx = {
-            identity: 0
-        }
-
-        queue = deque([identity])
-
-        # ---------------------------------------------------------
-        # BFS
-        # ---------------------------------------------------------
-
-        while queue:
-
-            current_word = queue.popleft()
-
-            for gen in all_gens:
-
-                next_word = self.operation(
-                    current_word,
-                    gen
-                )
-
-                if next_word not in word_to_idx:
-
-                    if len(discovered) >= max_elements:
-                        raise OverflowError(
-                            __errorcolor__ +
-                            f"Group could not be enumerated within "
-                            f"the maximum limit of {max_elements} elements."
-                        )
-
-                    word_to_idx[next_word] = len(discovered)
-
-                    discovered.append(next_word)
-
-                    queue.append(next_word)
-
-        # ---------------------------------------------------------
-        # TABLA DE CAYLEY
-        # ---------------------------------------------------------
-
-        n = len(discovered)
-
-        cayley_matrix = [
-            [0] * n
-            for _ in range(n)
-        ]
-
-        for i, w1 in enumerate(discovered):
-
-            for j, w2 in enumerate(discovered):
-
-                prod = self.operation(w1, w2)
-
-                cayley_matrix[i][j] = word_to_idx[prod]
-
-        # ---------------------------------------------------------
-        # NOMBRES
-        # ---------------------------------------------------------
-
-        names = [
-            str(w)
-            for w in discovered
-        ]
-
-        self._cayley_cache = CayleyGroup(
-            cayley_matrix,
-            names,
-            _skip_validation=True
-        )
-
+    def toCayleyGroup(self, max_elements=5000):
+        if self.order() > max_elements:
+            raise EnumerationError(__errorcolor__ + f"The group has {self.order()} elements; "
+                                   "raise max_elements to build its Cayley table.")
+        if self._cayley_cache is None:
+            table, words, names = self._solve()
+            n = len(table)
+            position = {w: i for i, w in enumerate(words)}
+            cayley = [[i] + [0] * (n - 1) for i in range(n)]
+            for j in range(1, n):       # word j = shorter word + one letter
+                previous, x = position[words[j][:-1]], words[j][-1]
+                for i in range(n):
+                    cayley[i][j] = table[cayley[i][previous]][x]
+            self._cayley_cache = CayleyGroup(cayley, list(names), _skip_validation=True)
         return self._cayley_cache
 
-
-    def toExplicitGroup(self) -> ExplicitGroup:
+    def toExplicitGroup(self):
         return self.toCayleyGroup().toExplicitGroup()
 
+    def __getattr__(self, name):
+        # Everything else (subgroups, is_abelian, cayley_graph...) comes from CayleyGroup
+        if name.startswith("_") or not (name == "cayley" or hasattr(CayleyGroup, name)):
+            raise AttributeError(name)
+        return getattr(self.toCayleyGroup(), name)
 
-    def order(self) -> int:
-        return self.toCayleyGroup().order()
+    def __mul__(self, other):
+        if isinstance(other, PresentedGroup):
+            return self.direct_product(other)
+        return direct_product(self.toCayleyGroup(), other)
 
+    def __pow__(self, n):
+        return direct_power(self.toCayleyGroup(), n)
 
-    # =============================================================
-    # REPRESENTACIÓN
-    # =============================================================
+    def __truediv__(self, subgroup):
+        return self.toCayleyGroup().quotient(subgroup)
+
+    # ---------------------------- representation ----------------------------
 
     def __str__(self):
-
-        gens_str = ", ".join(
-            self.generators_names
-        )
-
-        rels_str = ", ".join(
-            str(r)
-            for r in self.relations
-        )
-
-        return f"〈 {gens_str} | {rels_str} 〉"
-
+        rels = ", ".join(r.compact() for r in self.relations)
+        return f"〈 {', '.join(self.generators_names)} | {rels} 〉"
 
     def __repr__(self):
-        return self.__str__()
+        return str(self)

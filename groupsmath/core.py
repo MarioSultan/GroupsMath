@@ -21,7 +21,7 @@ from    math                import  gcd
 
 #################### DEFINITIONS ####################
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __errorcolor__ = "\033[31m"
 
 tgl_color = "#2A646E"
@@ -121,20 +121,11 @@ class ExplicitGroup(Group):
         return self.function(a,b)
 
     def identity(self):
-        neutro = None
+        # In a group, the identity is the only element with e*e == e
         for e in self.elements:
-            ok = True
-            for a in self.elements:
-                if self.operation(e,a) != a:
-                    ok = False
-                    break
-                if self.operation(a,e) != a:
-                    ok = False
-                    break
-            if ok:
-                neutro = e
-                break
-        return neutro
+            if self.function(e, e) == e:
+                return e
+        return None
 
     def inverse(self, a):
         e = self.identity()
@@ -151,15 +142,7 @@ class ExplicitGroup(Group):
         return len(self.elements)
 
     def element_orders(self):
-        O = []
-        for i in range(len(self.elements)):
-            ik = self.function(self.elements[i],self.elements[i])
-            o = 1
-            while i!=ik:
-                ik = self.function(self.elements[ik],self.elements[i])
-                o+=1
-            O.append(o)
-        return O
+        return self.toCayleyGroup().element_orders()
 
     def order_distribution(self):
         l = sorted(self.element_orders())
@@ -192,44 +175,21 @@ class ExplicitGroup(Group):
     #–> SUBGROUPS 
 
     def proper_subgroups(self):
-        E = self.elements
-        O = self.element_orders()
-        #print(O)
         L = []
-
-        def is_closed(elem,func):
-            elem_to_idx = {el: i for i, el in enumerate(elem)}
-            cayley_indices = [[0] * len(elem) for _ in range(len(elem))]
-            for i in range(len(elem)):
-                a = elem[i]
-                for j in range(len(elem)):
-                    res = func(a, elem[j])
-                    if res not in elem_to_idx:
-                        return False
-                    cayley_indices[i][j] = elem_to_idx[res]
-            return True
-        
-        for idxs in _graded_power_set_with_id(O):
-            # 1. Comprobación rápida de clausura
-            if is_closed(idxs, self.function):
-                # 2. Construcción rápida omitiendo axiomas heredados
-                sub_elements = [E[j] for j in idxs]
-                
-                sub_grp = ExplicitGroup(sub_elements, self.function, _skip_validation=True)
-                L.append(ExplicitSubgroup(sub_grp, self))
-                
+        for sub in self.toCayleyGroup().proper_subgroups():
+            sub_grp = ExplicitGroup(sub.elements, self.function, _skip_validation=True)
+            L.append(ExplicitSubgroup(sub_grp, self))
         return L
 
     def subgroups(self):
-        # 1. Subgrupo trivial {e}
-        e_name = self.elements[self.identity()]
-        trivial_grp = ExplicitGroup([e_name], self.function)
+        # 1. Trivial subgroup {e}
+        trivial_grp = ExplicitGroup([self.identity()], self.function, _skip_validation=True)
         trivial_subgroup = ExplicitSubgroup(trivial_grp, self)
 
-        # 2. Subgrupos propios
+        # 2. Proper subgroups
         subs = self.proper_subgroups()
 
-        # 3. Subgrupo total (el propio grupo G)
+        # 3. Total subgroup (the group G itself)
         total_subgroup = ExplicitSubgroup(self, self)
 
         return [trivial_subgroup] + subs + [total_subgroup]
@@ -238,8 +198,7 @@ class ExplicitGroup(Group):
         return [sub for sub in self.subgroups() if sub.is_normal()]
 
     def is_simple(self):
-        normals = self.normal_subgroups()
-        return len(normals) == 2
+        return self.toCayleyGroup().is_simple()
 
     def quotient(self, subgroup):
         if not isinstance(subgroup, ExplicitSubgroup):
@@ -269,14 +228,7 @@ class ExplicitGroup(Group):
         return list(c_class)
 
     def conjugacy_classes(self):
-        classes = []
-        visited = set()
-        for e in self.elements:
-            if e not in visited:
-                c = self.conjugacy_class(e)
-                classes.append(c)
-                visited.update(c)
-        return classes
+        return self.toCayleyGroup().conjugacy_classes()
 
     def commutator(self, a, b):
         if a not in self.elements or b not in self.elements:
@@ -286,23 +238,7 @@ class ExplicitGroup(Group):
         return self.function(self.function(self.function(a, b), a_inv), b_inv)
 
     def commutator_subgroup(self):
-        generators = set()
-        for a in self.elements:
-            for b in self.elements:
-                generators.add(self.commutator(a, b))
-        
-        # Clausura del conjunto de conmutadores
-        elements = list(generators)
-        changed = True
-        while changed:
-            changed = False
-            for x in list(elements):
-                for y in list(elements):
-                    prod = self.function(x, y)
-                    if prod not in elements:
-                        elements.append(prod)
-                        changed = True
-                        
+        elements = self.toCayleyGroup().commutator_subgroup().elements
         sub_grp = ExplicitGroup(elements, self.function, _skip_validation=True)
         return ExplicitSubgroup(sub_grp, self)
 
@@ -337,8 +273,8 @@ class ExplicitGroup(Group):
     def is_solvable(self):
         return len(self.derived_series()[-1]) == 1
 
-    def hasse_diagram(self):
-        self.toCayleyGroup().hasse_diagram()
+    def hasse_diagram(self, **kwargs):
+        return self.toCayleyGroup().hasse_diagram(**kwargs)
     
     #–> AUTOMORPHISMS 
 
@@ -348,19 +284,19 @@ class ExplicitGroup(Group):
     def automorphisms(self):
         return self.toCayleyGroup().automorphisms()
     
-    def automorphism_group(self):           # REVISAR (Aunque seguramente se quede así)
+    def automorphism_group(self):           # TO REVIEW (although it will probably stay like this)
         return self.toCayleyGroup().automorphism_group().toExplicitGroup()
 
     #–> GENERATORS 
 
     def generators(self):
-        """Devuelve un conjunto de generadores que genera todo el grupo."""
+        """Returns a set of generators of the whole group."""
         cayley_grp = self.toCayleyGroup()
         gen_indices = cayley_grp.generators()
         return [self.elements[i] for i in gen_indices]
 
     def generates(self, subset):
-        """Comprueba si un subconjunto de elementos genera el grupo."""
+        """Checks whether a subset of elements generates the group."""
         if not all(e in self.elements for e in subset):
             raise ValueError(__errorcolor__ + "All elements in subset must belong to the group.")
             
@@ -434,36 +370,24 @@ class CayleyGroup(Group):
     #–> GROUP METHODS 
 
     def operation(self, a, b):
-        if a not in self.elements:
-            raise ValueError(__errorcolor__+f"The value {a} is not an element of the group")
-        if b not in self.elements:
-            raise ValueError(__errorcolor__+f"The value {b} is not an element of the group")
-        return self.elements[self.cayley[self._dict[a]][self._dict[b]]]
+        try:
+            return self.elements[self.cayley[self._dict[a]][self._dict[b]]]
+        except KeyError:
+            x = a if a not in self._dict else b
+            raise ValueError(__errorcolor__+f"The value {x} is not an element of the group") from None
 
     def identity(self):
-        neutro = None
-        for e in self.elements:
-            ok = True
-            for a in self.elements:
-                if self.operation(e,a) != a:
-                    ok = False
-                    break
-                if self.operation(a,e) != a:
-                    ok = False
-                    break
-            if ok:
-                neutro = e
-                break
-        return neutro
+        # In a group, the identity is the only element with e*e == e
+        for i, row in enumerate(self.cayley):
+            if row[i] == i:
+                return self.elements[i]
+        return None
 
     def inverse(self, a):
-        e = self.identity()
-        inv = None
-        for i in self.elements:
-            if self.operation(a,i)==e:
-                inv = i
-                break
-        return inv
+        if a not in self._dict:
+            raise ValueError(__errorcolor__+f"The value {a} is not an element of the group")
+        e_idx = self._dict[self.identity()]
+        return self.elements[self.cayley[self._dict[a]].index(e_idx)]
 
     #–> BASIC METHODS 
 
@@ -474,14 +398,20 @@ class CayleyGroup(Group):
         return len(self.cayley)
 
     def element_orders(self):
-        O = []
-        for i in range(len(self.cayley)):
-            ik = self.cayley[i][i]
-            o = 1
-            while i!=ik:
-                ik = self.cayley[ik][i]
-                o+=1
-            O.append(o)
+        G = self.cayley
+        O = [0] * len(G)
+        for i in range(len(G)):
+            if O[i]:
+                continue
+            # Walk the powers of i once and get the order of all of them
+            powers = [i]
+            while G[powers[-1]][i] != powers[-1] and len(powers) <= len(G):
+                if G[powers[-1]][powers[-1]] == powers[-1]:
+                    break
+                powers.append(G[powers[-1]][i])
+            m = len(powers)
+            for k, p in enumerate(powers, start=1):
+                O[p] = m // gcd(m, k)
         return O
 
     def order_distribution(self):
@@ -492,17 +422,8 @@ class CayleyGroup(Group):
         return self.order() in self.element_orders()
 
     def center(self):
-        G = self.cayley
-        Z = []
-        for i in range(len(G)):
-            r = True
-            for j in range(len(G)):
-                if G[i][j]!=G[j][i]:
-                    r = False
-                    break
-            if r:
-                Z.append(i)
-        return(Z)
+        # An element is central if its row equals its column
+        return [self.elements[i] for i, (row, col) in enumerate(zip(self.cayley, zip(*self.cayley))) if tuple(row) == col]
 
     def is_abelian(self):
         return self.order()==len(self.center())
@@ -571,6 +492,7 @@ class CayleyGroup(Group):
 
     def delete_names(self):
         self.elements = [i for i in range(len(self.elements))]
+        self._dict = {i: i for i in self.elements}
 
     def cayley_graph(self, generators=None, title="", colormap=standard, names=None, edgenames=None, math_mode=True, node_size=1000):
 
@@ -617,7 +539,9 @@ class CayleyGroup(Group):
         else:
             edge_labels = []
 
-        pos = nx.spring_layout(gr)
+        # Node positions: few crossings and as much symmetry as possible
+        layout = _cayley_layout(self.cayley, [self._dict[g] for g in generators])
+        pos = {node: layout[k] for k, node in enumerate(gr.nodes)}
         
         if names:
             nx.draw(gr,pos,with_labels=True, node_color="white", edgecolors="black", edge_color=colors, width=3, node_size=node_size)
@@ -625,6 +549,7 @@ class CayleyGroup(Group):
         else:
             nx.draw(gr,pos,with_labels=False, node_color="black", edge_color=colors, width=3, node_size=250)
 
+        plt.gca().set_aspect("equal", adjustable="datalim")    # Keep polygons regular
         plt.title(title)
         plt.show()
 
@@ -633,31 +558,49 @@ class CayleyGroup(Group):
     def proper_subgroups(self):
         G = self.cayley
         E = self.elements
-        O = self.element_orders()
+        n = len(G)
+        e = self._dict[self.identity()]
+
+        # 1. Cyclic subgroups (one generator for each)
+        cyclic = {}
+        for g in range(n):
+            cyclic.setdefault(frozenset(_subgroup_generated_by(G, [g])), g)
+
+        # 2. Every subgroup is a join of cyclic ones: extend until nothing new appears
+        found = {H: [g] for H, g in cyclic.items()}
+        queue = list(found)
+        for H in queue:
+            for g in cyclic.values():
+                if g not in H:
+                    gens = found[H] + [g]
+                    K = frozenset(_subgroup_generated_by(G, gens))
+                    if K not in found:
+                        found[K] = gens
+                        queue.append(K)
+
+        # Sorted by order and then by elements
+        subsets = sorted((sorted(H) for H in found if 1 < len(H) < n),
+                         key=lambda H: (len(H), [x for x in H if x != e]))
+
         L = []
-        
-        for idxs in _graded_power_set_with_id(O):
-            # 1. Comprobación rápida de clausura
-            if _is_closed_subset(G, idxs):
-                # 2. Construcción rápida omitiendo axiomas heredados
-                sub_names = [E[j] for j in idxs]
-                sub_matrix = _reset_renaming(_subset(G, idxs))
-                
-                sub_grp = CayleyGroup(sub_matrix, sub_names, _skip_validation=True)
-                L.append(CayleySubgroup(sub_grp, self))
-                
+        for idxs in subsets:
+            sub_names = [E[j] for j in idxs]
+            sub_matrix = _reset_renaming(_subset(G, idxs))
+            sub_grp = CayleyGroup(sub_matrix, sub_names, _skip_validation=True)
+            L.append(CayleySubgroup(sub_grp, self))
+
         return L
 
     def subgroups(self):
-        # 1. Subgrupo trivial {e}
-        trivial_grp = CayleyGroup([[0]], [self.identity()])
+        # 1. Trivial subgroup {e}
+        trivial_grp = CayleyGroup([[0]], [self.identity()], _skip_validation=True)
         trivial_subgroup = CayleySubgroup(trivial_grp, self)
 
-        # 2. Subgrupos propios
+        # 2. Proper subgroups
         subs = self.proper_subgroups()
 
-        # 3. Subgrupo total (el propio grupo G)
-        total_grp = CayleyGroup(self.cayley, self.elements)
+        # 3. Total subgroup (the group G itself)
+        total_grp = CayleyGroup(self.cayley, self.elements, _skip_validation=True)
         total_subgroup = CayleySubgroup(total_grp, self)
 
         return [trivial_subgroup] + subs + [total_subgroup]
@@ -666,8 +609,15 @@ class CayleyGroup(Group):
         return [sub for sub in self.subgroups() if sub.is_normal()]
 
     def is_simple(self):
-        normals = self.normal_subgroups()
-        return len(normals) == 2
+        # G is simple if the normal closure of every non-identity element is G
+        n = self.order()
+        e_name = self.identity()
+        for c in self.conjugacy_classes():
+            if c[0] == e_name:
+                continue
+            if len(_subgroup_generated_by(self.cayley, [self._dict[x] for x in c])) < n:
+                return False
+        return True
 
     def quotient(self, subgroup):
         if not isinstance(subgroup, CayleySubgroup):
@@ -689,24 +639,26 @@ class CayleyGroup(Group):
         return CayleySubgroup(sub_grp, self)
 
     def conjugacy_class(self, element):
-        if element not in self.elements:
+        if element not in self._dict:
             raise ValueError(__errorcolor__ + f"Element '{element}' is not in group")
-        
+
+        G = self.cayley
         a_idx = self._dict[element]
-        c_class_indices = set()
-        for g_idx in range(self.order()):
-            g_inv_idx = self.cayley[g_idx].index(self._dict[self.identity()])
-            conj_idx = self.cayley[self.cayley[g_idx][a_idx]][g_inv_idx]
-            c_class_indices.add(conj_idx)
+        e_idx = self._dict[self.identity()]
+        c_class_indices = {G[G[g][a_idx]][G[g].index(e_idx)] for g in range(len(G))}
         return [self.elements[i] for i in c_class_indices]
 
     def conjugacy_classes(self):
+        G = self.cayley
+        e_idx = self._dict[self.identity()]
+        inverses = [row.index(e_idx) for row in G]
+
         classes = []
         visited = set()
-        for e in self.elements:
-            if e not in visited:
-                c = self.conjugacy_class(e)
-                classes.append(c)
+        for a in range(len(G)):
+            if a not in visited:
+                c = {G[G[g][a]][inverses[g]] for g in range(len(G))}
+                classes.append([self.elements[i] for i in c])
                 visited.update(c)
         return classes
 
@@ -714,29 +666,28 @@ class CayleyGroup(Group):
         return self.operation(self.operation(self.operation(a,b),self.inverse(a)),self.inverse(b))
 
     def commutator_subgroup(self):
+        G = self.cayley
         e_idx = self._dict[self.identity()]
+        inverses = [row.index(e_idx) for row in G]
         gen_indices = set()
-        for a in range(self.order()):
-            for b in range(self.order()):
-                a_inv = self.cayley[a].index(e_idx)
-                b_inv = self.cayley[b].index(e_idx)
-                comm = self.cayley[self.cayley[self.cayley[a][b]][a_inv]][b_inv]
-                gen_indices.add(comm)
-                
-        # Clausura
-        indices = list(gen_indices)
-        changed = True
-        while changed:
-            changed = False
-            for x in list(indices):
-                for y in list(indices):
-                    prod = self.cayley[x][y]
-                    if prod not in indices:
-                        indices.append(prod)
-                        changed = True
-                        
+        for a, row in enumerate(G):
+            a_inv = inverses[a]
+            for b, ab in enumerate(row):
+                gen_indices.add(G[G[ab][a_inv]][inverses[b]])
+
+        # Closure: multiplying by the commutators is enough
+        gens = list(gen_indices)
+        indices = list(gens)
+        seen = set(indices)
+        for x in indices:
+            for y in gens:
+                prod = G[x][y]
+                if prod not in seen:
+                    seen.add(prod)
+                    indices.append(prod)
+
         sub_names = [self.elements[i] for i in indices]
-        sub_matrix = _reset_renaming(_subset(self.cayley, indices))
+        sub_matrix = _reset_renaming(_subset(G, indices))
         sub_grp = CayleyGroup(sub_matrix, sub_names, _skip_validation=True)
         return CayleySubgroup(sub_grp, self)
 
@@ -744,27 +695,27 @@ class CayleyGroup(Group):
         if n < 0:
             raise ValueError(__errorcolor__ + "n must be a non-negative integer")
         if n == 0:
-            total_grp = CayleyGroup(self.cayley, self.elements)
+            total_grp = CayleyGroup(self.cayley, self.elements, _skip_validation=True)
             return CayleySubgroup(total_grp, self)
-        
+
         current = self.commutator_subgroup()
         for _ in range(n - 1):
             current = current.commutator_subgroup()
         return current
 
     def derived_series(self):
-        total_grp = CayleyGroup(self.cayley, self.elements)
+        total_grp = CayleyGroup(self.cayley, self.elements, _skip_validation=True)
         series = [CayleySubgroup(total_grp, self)]
         current = self.commutator_subgroup()
         series.append(current)
-        
+
         while True:
             next_sub = current.commutator_subgroup()
             if len(next_sub) == len(current):
                 break
             series.append(next_sub)
             current = next_sub
-            
+
         return series
 
     def abelianization(self):
@@ -773,123 +724,9 @@ class CayleyGroup(Group):
     def is_solvable(self):
         return len(self.derived_series()[-1]) == 1
 
-    def hasse_diagram(self):
-
-        import networkx as nx
-        from groupsmath.structure import structure_description
-
-        S = self.subgroups()
-        N = []      # name
-        R = []      # ratio
-        for i in S:
-            N.append(structure_description(i.subgroup))
-            R.append(int(len(self)/len(i)))
-
-        o = []
-        i = 0
-        while i<len(R):
-            if R[i] not in o:
-                o.append(R[i])
-            i+=1
-
-        O = {o[i]:i for i in range(len(o))}
-
-        H = []
-        for i in range(len(o)):
-            H.append([])
-
-        for i in range(len(S)):
-            H[O[R[i]]].append(S[i])
-
-        #print(f"N = {N}",f"R = {R}",f"o = {o}",f"O = {O}",f"H = {H}",sep="\n")
-
-        ########## Nodos y aristas ##########
-
-        gr = nx.DiGraph()
-
-        for i in range(len(S)):
-            gr.add_node(i,label=structure_description(S[i].subgroup))
-
-        for i in range(len(S)):
-            for j in range(i,len(S)):
-                if S[i]._is_covered(S[j]):
-                    gr.add_edge(i,j)
-
-            ########## Posiciones ##########
-
-        pos = {}
-
-        dx = 2
-        dy = 2
-        min_distance = dx
-
-        # 1. Posiciones iniciales, distribuidas uniformemente
-        for level, subgroups in enumerate(H):
-
-            n = len(subgroups)
-            offset = -(n - 1) * dx / 2
-
-            for k, subgroup in enumerate(subgroups):
-
-                node = S.index(subgroup)
-
-                pos[node] = (
-                    offset + k * dx,
-                    level * dy
-                )
-
-
-        # 2. Ajustar cada nodo según sus predecesores
-        for level in range(1, len(H)):
-
-            for subgroup in H[level]:
-
-                node = S.index(subgroup)
-
-                predecessors = list(gr.predecessors(node))
-
-                if not predecessors:
-                    continue
-
-                # Posición ideal: media de los predecesores
-                ideal_x = np.mean([
-                    pos[p][0]
-                    for p in predecessors
-                ])
-
-                y = level * dy
-
-                # --------------------------------------------------
-                # Buscar una posición libre alrededor de ideal_x
-                # --------------------------------------------------
-
-                x = ideal_x
-
-                occupied = [
-                    p[0]
-                    for n, p in pos.items()
-                    if p[1] == y
-                ]
-
-                # Si está demasiado cerca de otro nodo,
-                # desplazamos alternativamente izquierda/derecha.
-                k = 0
-
-                while any(abs(x - ox) < min_distance for ox in occupied):
-
-                    k += 1
-
-                    if k % 2 == 1:
-                        x = ideal_x + ((k + 1) // 2) * dx
-                    else:
-                        x = ideal_x - (k // 2) * dx
-
-                pos[node] = (x, y)
-
-        labels = nx.get_node_attributes(gr, "label")
-        nx.draw(gr, pos, with_labels=True, labels=labels, node_shape="s", node_color="white", edgecolors="black", node_size=1000, arrows=False)
-        #nx.draw_networkx_edges(gr,pos,arrows=False)
-        plt.show()
+    def hasse_diagram(self, **kwargs):
+        from groupsmath.hasse import draw_hasse
+        return draw_hasse(self, **kwargs)
 
     #–> AUTOMORPHISMS 
 
@@ -902,119 +739,190 @@ class CayleyGroup(Group):
         if len(phi) != n:
             return False
 
-        # 1. Biyectividad (debe ser una permutación completa de los índices 0..n-1)
+        # 1. Bijectivity (must be a full permutation of the indices 0..n-1)
         if set(phi) != set(range(n)):
             return False
 
-        # 2. Conservación del elemento neutro (el índice 0)
-        if phi[0] != 0:
+        # 2. The identity is preserved
+        e_idx = self._dict[self.identity()]
+        if phi[e_idx] != e_idx:
             return False
 
-        # 3. Preservación de la operación: phi(a * b) == phi(a) * phi(b)
+        # 3. The operation is preserved: phi(a * b) == phi(a) * phi(b)
         G = self.cayley
-        for i in range(n):
-            for j in range(n):
-                if phi[G[i][j]] != G[phi[i]][phi[j]]:
-                    return False
+        image = phi.__getitem__
+        for i, row in enumerate(G):
+            if list(map(image, row)) != list(map(G[phi[i]].__getitem__, phi)):
+                return False
 
         return True
 
     def automorphisms(self):
-        """Calcula automorfismos propagando asignaciones sobre los generadores del grupo."""
+        """Computes Aut(G): searches only for a few generators of Aut(G) and composes them."""
         n = self.order()
-        gens_idx = [self._dict[g] for g in self.generators()]
-        orders = self.element_orders()
-        
-        # Candidatos en el codominio que coinciden en orden con los generadores
-        candidates_per_gen = [
-            [h for h in range(n) if orders[h] == orders[g]] 
-            for g in gens_idx
-        ]
-
-        valid_auts = []
+        G = self.cayley
         e_idx = self._dict[self.identity()]
+        gens_idx = [self._dict[g] for g in self.generators()]
+        r = len(gens_idx)
 
-        for tuple_h in product(*candidates_per_gen):
-            mapping = {e_idx: e_idx}
+        # Invariants preserved by any automorphism: order, size of the
+        # conjugacy class and number of square roots
+        orders = self.element_orders()
+        class_size = [0] * n
+        for c in self.conjugacy_classes():
+            for x in c:
+                class_size[self._dict[x]] = len(c)
+        roots = Counter(G[x][x] for x in range(n))
+        invariant = [(orders[x], class_size[x], roots[x]) for x in range(n)]
+        candidates = [[h for h in range(n) if invariant[h] == invariant[g]] for g in gens_idx]
+
+        def extend(images):
+            # Extends g_i -> images[i] to the subgroup generated by those g_i
+            phi = [None] * n
+            phi[e_idx] = e_idx
+            used = {e_idx}
             queue = [e_idx]
-            valid = True
+            pairs = list(zip(gens_idx, images))
+            for curr in queue:
+                row = G[curr]
+                image_row = G[phi[curr]]
+                for g, h in pairs:
+                    x = row[g]
+                    y = image_row[h]
+                    if phi[x] is None:
+                        if y in used:       # Not injective
+                            return None
+                        phi[x] = y
+                        used.add(y)
+                        queue.append(x)
+                    elif phi[x] != y:       # Not a homomorphism
+                        return None
+            return phi
 
-            # BFS para extender la imagen a todo el grupo
-            while queue and valid:
-                curr = queue.pop(0)
-                for i, g in enumerate(gens_idx):
-                    h = tuple_h[i]
-                    next_g = self.cayley[curr][g]
-                    expected_h = self.cayley[mapping[curr]][h]
+        def search(images):
+            # Depth-first search of one automorphism, discarding bad branches early
+            phi = extend(images)
+            if phi is None:
+                return None
+            if len(images) == r:
+                return tuple(phi)
+            for h in candidates[len(images)]:
+                found = search(images + [h])
+                if found:
+                    return found
+            return None
 
-                    if next_g in mapping:
-                        if mapping[next_g] != expected_h:
-                            valid = False
-                            break
+        def orbit(point, perms):
+            reached = {point}
+            queue = [point]
+            for x in queue:
+                for p in perms:
+                    if p[x] not in reached:
+                        reached.add(p[x])
+                        queue.append(p[x])
+            return reached
+
+        # 1. Generators of Aut(G), level by level: automorphisms fixing g_1..g_(i-1)
+        aut_gens = []
+        for i in reversed(range(r)):
+            reached = orbit(gens_idx[i], aut_gens)
+            failed = set()
+            for h in candidates[i]:
+                if h not in reached and h not in failed:
+                    phi = search(gens_idx[:i] + [h])
+                    if phi:
+                        aut_gens.append(phi)
+                        reached = orbit(gens_idx[i], aut_gens)
                     else:
-                        mapping[next_g] = expected_h
-                        queue.append(next_g)
+                        failed |= orbit(h, aut_gens)
 
-            # Si el mapeo cubrió todo el grupo y es inyectivo, es un automorfismo
-            if valid and len(mapping) == n and len(set(mapping.values())) == n:
-                phi = tuple(mapping[i] for i in range(n))
-                valid_auts.append(Automorphism(phi, self))
+        # 2. Aut(G) is the closure of its generators under composition
+        auts = [tuple(range(n))]
+        seen = set(auts)
+        for a in auts:
+            for p in aut_gens:
+                b = tuple(map(p.__getitem__, a))
+                if b not in seen:
+                    seen.add(b)
+                    auts.append(b)
 
-        return valid_auts    
+        # Sorted by the images of the generators of G
+        auts.sort(key=lambda a: [a[g] for g in gens_idx])
+
+        # These are automorphisms by construction: no need to validate them again
+        valid_auts = []
+        for phi in auts:
+            aut = Automorphism.__new__(Automorphism)
+            aut.phi = phi
+            aut.group = self
+            valid_auts.append(aut)
+
+        return valid_auts
     
     def automorphism_group(self):
         auts = [i.phi for i in self.automorphisms()]
         n = len(auts)
         dict_auts = {a: i for i, a in enumerate(auts)}
+        identity_idx = dict_auts[tuple(range(self.order()))]
 
-        # Tabla de Cayley de Aut(G) mediante composición de permutaciones: (a o b)[x] = a[b[x]]
-        cayley_aut = []
-        for i in range(n):
-            row = []
-            a = auts[i]
-            for j in range(n):
-                b = auts[j]
-                comp = tuple(a[b[k]] for k in range(len(b)))
-                row.append(dict_auts[comp])
-            cayley_aut.append(row)
+        # Cayley table of Aut(G): (a o b)[x] = a[b[x]]
+        # Only the rows of a few generators are computed by composing permutations.
+        # By associativity, row(s o a)[b] = row(s)[row(a)[b]], which gives the rest.
+        cayley_aut = [None] * n
+        cayley_aut[identity_idx] = list(range(n))
+        reached = [identity_idx]
+        gen_rows = []
 
-        names_aut = [str(auts[i]) for i in range(n)]
+        for i, s in enumerate(auts):
+            if cayley_aut[i] is not None:
+                continue
+            gen_rows.append([dict_auts[tuple(map(s.__getitem__, b))] for b in auts])
+            for a in reached:
+                for row_s in gen_rows:
+                    c = row_s[a]
+                    if cayley_aut[c] is None:
+                        cayley_aut[c] = list(map(row_s.__getitem__, cayley_aut[a]))
+                        reached.append(c)
+
+        names_aut = [str(a) for a in auts]
         return CayleyGroup(cayley_aut, names_aut, _skip_validation=True)
 
     #–> GENERATORS 
 
     def generators(self):
-        """Devuelve una lista con los elementos de un conjunto generador minimal."""
-        e_idx = self.identity()
-        current_subgroup = {e_idx}
+        """Returns a list with the elements of a minimal generating set."""
+        n = self.order()
+        current_subgroup = {self._dict[self.identity()]}
         generators_indices = []
-        
-        while len(current_subgroup) < self.order():
-            # Buscar el elemento fuera del subgrupo actual que maximice la clausura
+
+        while len(current_subgroup) < n:
+            # Find the element outside the current subgroup that maximizes the closure
             best_candidate = None
             best_closure = current_subgroup
-            
-            for candidate in range(self.order()):
-                if candidate not in current_subgroup:
-                    test_gens = generators_indices + [candidate]
-                    closure = set(_subgroup_generated_by(self.cayley, test_gens))
-                    
+            # Elements inside an already computed closure cannot give a larger one
+            covered = set(current_subgroup)
+
+            for candidate in range(n):
+                if candidate not in covered:
+                    closure = set(_subgroup_generated_by(self.cayley, generators_indices + [candidate]))
+                    covered |= closure
+
                     if len(closure) > len(best_closure):
                         best_closure = closure
                         best_candidate = candidate
-                        
-                    # Si ya alcanzamos todo el grupo, terminamos temprano
-                    if len(closure) == self.order():
+
+                    # Stop early if the whole group is reached
+                    if len(closure) == n:
                         generators_indices.append(candidate)
                         return [self.elements[i] for i in generators_indices]
-                        
+
             generators_indices.append(best_candidate)
             current_subgroup = best_closure
-            
+
         return [self.elements[i] for i in generators_indices]
 
     def generates(self, subset):
-        """Comprueba si un subconjunto de elementos genera el grupo."""
+        """Checks whether a subset of elements generates the group."""
         if not all(e in self.elements for e in subset):
             raise ValueError(__errorcolor__ + "All elements in subset must belong to the group.")
             
@@ -1027,9 +935,9 @@ class CayleyGroup(Group):
 
     #-> ISOMORPHISMS
 
-    def is_isomorphic_to(self, target):         #Revisar, pues es demasiado grande y algo puede salir mal
-        """Comprueba si el grupo actual es isomorfo al grupo 'target'."""
-        # Convertir a CayleyGroup si se pasa un ExplicitGroup
+    def is_isomorphic_to(self, target):
+        """Checks whether this group is isomorphic to the group 'target'."""
+        # Convert to CayleyGroup if an ExplicitGroup is given
         if hasattr(target, "toCayleyGroup"):
             H = target.toCayleyGroup()
         else:
@@ -1037,77 +945,68 @@ class CayleyGroup(Group):
 
         G = self
 
-        # --- FASE 1: Filtros de Invariantes Algebraicos ---
+        # --- PHASE 1: Algebraic invariant filters ---
         if G.order() != H.order():
             return False
-            
+
         if G.is_abelian() != H.is_abelian():
             return False
-            
-        if G.order_distribution() != H.order_distribution():
+
+        orders_G = G.element_orders()
+        orders_H = H.element_orders()
+        if Counter(orders_G) != Counter(orders_H):
             return False
-            
+
         if len(G.center()) != len(H.center()):
             return False
 
-        # --- FASE 2: Búsqueda de Isomorfismo vía Generadores ---
+        # --- PHASE 2: Isomorphism search through generators ---
         n = G.order()
-        
-        # 1. Obtener generadores del grupo G (por índices)
-        e_idx_G = self._dict[G.identity()]
-        gens_G = G.generators()
-        gens_G_idx = [G._dict[g] for g in gens_G]
 
-        # 2. Candidatos en H para cada generador de G (deben tener el mismo orden)
-        orders_G = G.element_orders()
-        orders_H = H.element_orders()
-        
-        candidates_per_gen = []
-        for g_idx in gens_G_idx:
-            g_order = orders_G[g_idx]
-            candidates = [h_idx for h_idx, o in enumerate(orders_H) if o == g_order]
-            candidates_per_gen.append(candidates)
+        # 1. Generators of G (as indices)
+        e_idx_G = G._dict[G.identity()]
+        e_idx_H = H._dict[H.identity()]
+        gens_G_idx = [G._dict[g] for g in G.generators()]
 
-        # 3. Probar asignaciones de generadores
+        # 2. Candidates in H for each generator of G (same order required)
+        candidates_per_gen = [
+            [h for h, o in enumerate(orders_H) if o == orders_G[g]]
+            for g in gens_G_idx
+        ]
+
+        # 3. Try generator assignments
         for tuple_h_indices in product(*candidates_per_gen):
-            # Mapear generadores de G -> H
-            mapping = {e_idx_G: H._dict[H.identity()]}
+            mapping = {e_idx_G: e_idx_H}
+            used = {e_idx_H}
             queue = [e_idx_G]
-            
-            # Extender el mapeo a todo el grupo a través de la multiplicación por generadores
-            valid_extension = True
-            
-            while queue and valid_extension:
-                curr = queue.pop(0)
-                for i, g_idx in enumerate(gens_G_idx):
-                    h_gen = tuple_h_indices[i]
-                    
-                    # Multiplicación curr * g en G
-                    next_g = G.cayley[curr][g_idx]
-                    expected_h = H.cayley[mapping[curr]][h_gen]
-                    
+            valid = True
+            pairs = list(zip(gens_G_idx, tuple_h_indices))
+
+            # Extend the map to the whole group by multiplying by generators.
+            # Checking every (element, generator) pair proves it is a homomorphism.
+            for curr in queue:
+                row = G.cayley[curr]
+                image_row = H.cayley[mapping[curr]]
+                for g, h in pairs:
+                    next_g = row[g]
+                    expected_h = image_row[h]
+
                     if next_g in mapping:
                         if mapping[next_g] != expected_h:
-                            valid_extension = False
+                            valid = False
                             break
+                    elif expected_h in used:
+                        valid = False
+                        break
                     else:
                         mapping[next_g] = expected_h
+                        used.add(expected_h)
                         queue.append(next_g)
-                        
-            # Comprobar si el mapeo generado es una biyección inyectiva sobre H y preserva toda la Cayley
-            if valid_extension and len(mapping) == n and len(set(mapping.values())) == n:
-                # Validación final de la preservación de la operación para todo (a, b)
-                is_iso = True
-                for a in range(n):
-                    for b in range(n):
-                        if mapping[G.cayley[a][b]] != H.cayley[mapping[a]][mapping[b]]:
-                            is_iso = False
-                            break
-                    if not is_iso:
-                        break
-                        
-                if is_iso:
-                    return True
+                if not valid:
+                    break
+
+            if valid and len(mapping) == n:
+                return True
 
         return False
 
@@ -1120,16 +1019,17 @@ class ExplicitSubgroup(ExplicitGroup, Subgroup):
         if not isinstance(subgroup, ExplicitGroup) or not isinstance(group, ExplicitGroup):
             raise ValueError(__errorcolor__+"Both arguments must be instances of ExplicitGroup")
 
+        idx = {name: i for i, name in enumerate(group.elements)}
         try:
-            subgroup_indices = [group.elements.index(name) for name in subgroup.elements]
-        except ValueError:
+            subgroup_indices = [idx[name] for name in subgroup.elements]
+        except KeyError:
             raise ValueError(__errorcolor__+"All elements of subgroup must belong to group")
 
         self.subgroup = subgroup
         self.group = group
         self.gelements = group.elements
         self._indices = subgroup_indices
-        
+
         super().__init__(subgroup.elements, group.function, _skip_validation=True)
 
     #–> DUNDERS 
@@ -1180,47 +1080,37 @@ class ExplicitSubgroup(ExplicitGroup, Subgroup):
         return coset_indices
 
     def is_normal(self):
-        for name in self.gelements:
-            left = self.coset(name, side="left", return_names=False)
-            right = self.coset(name, side="right", return_names=False)
-            if left != right:
-                return False
-        return True
+        f = self.function
+        H = self.elements
+        return all({f(g, h) for h in H} == {f(h, g) for h in H} for g in self.gelements)
 
     def quotient(self):
-        """Calcula el grupo cociente G/H devolviendo una instancia de ExplicitGroup."""
+        """Computes the quotient group G/H, returning an ExplicitGroup instance."""
         if not self.is_normal():
             raise ValueError(__errorcolor__+"The subgroup must be normal to construct a quotient group.")
 
-        # 1. Obtener todas las clases laterales (cosets) únicas expresadas como listas de nombres
+        # 1. Cosets, and the coset index of each element of G
+        idx = {name: i for i, name in enumerate(self.gelements)}
         cosets = []
+        elem_to_coset = {}
         for name in self.gelements:
-            c = self.coset(name, side="left", return_names=True)
-            if c not in cosets:
+            if name not in elem_to_coset:
+                members = sorted({idx[self.function(name, h)] for h in self.elements})
+                c = [self.gelements[i] for i in members]
+                for x in c:
+                    elem_to_coset[x] = len(cosets)
                 cosets.append(c)
 
-        # 2. Mapear cada elemento de G al índice de su clase lateral en 'cosets'
-        elem_to_coset = {}
-        for idx, c in enumerate(cosets):
-            for name in c:
-                elem_to_coset[name] = idx
-
-        # 3. Formatear nombres como strings idénticos a CayleyGroup ("{e,r}")
+        # 2. Names with the same format as CayleyGroup ("{e,r}")
         quotient_names = [f"{{{','.join(str(e) for e in c)}}}" for c in cosets]
 
-        # 4. Definir la función de operación para ExplicitGroup operando con strings
+        # 3. Operation of the ExplicitGroup, working with strings
         name_to_idx = {name: i for i, name in enumerate(quotient_names)}
 
         def quotient_op(coset_name_a, coset_name_b):
-            c1_idx = name_to_idx[coset_name_a]
-            c2_idx = name_to_idx[coset_name_b]
-            
-            rep1 = cosets[c1_idx][0]
-            rep2 = cosets[c2_idx][0]
-            
-            prod = self.function(rep1, rep2)
-            res_coset_idx = elem_to_coset[prod]
-            return quotient_names[res_coset_idx]
+            rep1 = cosets[name_to_idx[coset_name_a]][0]
+            rep2 = cosets[name_to_idx[coset_name_b]][0]
+            return quotient_names[elem_to_coset[self.function(rep1, rep2)]]
 
         return ExplicitGroup(quotient_names, quotient_op, _skip_validation=True)
 
@@ -1232,15 +1122,16 @@ class CayleySubgroup(CayleyGroup, Subgroup):
             raise ValueError(__errorcolor__+"Both arguments must be instances of CayleyGroup")
 
         try:
-            subgroup_indices = [group.elements.index(name) for name in subgroup.elements]
-        except ValueError:
+            subgroup_indices = [group._dict[name] for name in subgroup.elements]
+        except KeyError:
             raise ValueError(__errorcolor__+"All elements of subgroup must belong to group")
 
         if not _form_subgroup(group.cayley, subgroup_indices):
             raise ValueError(__errorcolor__+"The provided group is not a valid subgroup of the main group")
 
-        # Todo lo que se puede hacer con grupos ahora también con subgrupos.
-        super().__init__(subgroup.cayley, subgroup.elements)
+        # Everything that works on groups also works on subgroups.
+        # The table was already validated when `subgroup` was built.
+        super().__init__(subgroup.cayley, subgroup.elements, _skip_validation=True)
 
         self.subgroup = subgroup
         self.group = group
@@ -1253,7 +1144,7 @@ class CayleySubgroup(CayleyGroup, Subgroup):
     #–> DUNDERS 
 
     def __truediv__(self, other):
-        """Permite usar la sintaxis natural G / H o H / H."""
+        """Allows the natural syntax G / H or H / H."""
         return self.quotient()
 
     def __le__(self, group):
@@ -1272,16 +1163,18 @@ class CayleySubgroup(CayleyGroup, Subgroup):
         if not self._isin(other):
             return False
 
-        if set(self._indices) == set(other._indices):
+        low, high = set(self._indices), set(other._indices)
+        if low == high:
             return False
 
-        for intermediate in other.group.subgroups():
-            # Comprobamos que no sea idéntico en contenido a self ni a other
-            if set(intermediate._indices) == set(self._indices) or set(intermediate._indices) == set(other._indices):
-                continue
-                
-            if self._isin(intermediate) and intermediate._isin(other):
-                return False
+        # There is an intermediate subgroup iff some <self, g> is smaller than other
+        checked = set(low)
+        for g in high - low:
+            if g not in checked:
+                K = _subgroup_generated_by(other.group.cayley, self._indices + [g])
+                if len(K) < len(high):
+                    return False
+                checked.add(g)
 
         return True
 
@@ -1302,67 +1195,49 @@ class CayleySubgroup(CayleyGroup, Subgroup):
         if side not in ("left", "right"):
             raise ValueError(__errorcolor__+"side must be either 'left' or 'right'")
 
-        # Buscar directamente la primera aparición del elemento en los nombres del grupo padre
         try:
-            elem_idx = self.gelements.index(element)
-        except ValueError:
+            elem_idx = self.group._dict[element]
+        except KeyError:
             raise ValueError(__errorcolor__+f"Element '{element}' is not present in parent group names.")
 
-        coset_indices = []
-        for h in self._indices:
-            ah = self.gcayley[elem_idx][h] if side == "left" else self.gcayley[h][elem_idx]
-            if ah not in coset_indices:
-                coset_indices.append(ah)
-
-        coset_indices.sort()
+        G = self.gcayley
+        if side == "left":
+            row = G[elem_idx]
+            coset_indices = sorted({row[h] for h in self._indices})
+        else:
+            coset_indices = sorted({G[h][elem_idx] for h in self._indices})
 
         if return_names:
             return [self.gelements[i] for i in coset_indices]
         return coset_indices
 
     def is_normal(self):
-        for name in self.gelements:
-            left = self.coset(name, side="left", return_names=False)
-            right = self.coset(name, side="right", return_names=False)
-            if left != right:
-                return False
-        return True
+        G = self.gcayley
+        H = self._indices
+        return all({row[h] for h in H} == {G[h][g] for h in H} for g, row in enumerate(G))
 
     def quotient(self):
-        """Calcula el grupo cociente G/H devolviendo una instancia de CayleyGroup."""
+        """Computes the quotient group G/H, returning a CayleyGroup instance."""
         if not self.is_normal():
             raise ValueError(__errorcolor__+"The subgroup must be normal to construct a quotient group.")
 
-        # 1. Obtener todas las clases laterales (cosets) únicas expresadas como listas de nombres
+        # 1. Cosets (as indices), and the coset index of each element of G
+        G = self.gcayley
         cosets = []
-        for name in self.gelements:
-            c = self.coset(name, side="left", return_names=True)
-            if c not in cosets:
+        elem_to_coset = [None] * len(G)
+        for g, row in enumerate(G):
+            if elem_to_coset[g] is None:
+                c = sorted({row[h] for h in self._indices})
+                for x in c:
+                    elem_to_coset[x] = len(cosets)
                 cosets.append(c)
 
-        n_cosets = len(cosets)
+        # 2. Cayley table of the quotient, using one representative per coset
+        reps = [c[0] for c in cosets]
+        quotient_cayley = [[elem_to_coset[G[a][b]] for b in reps] for a in reps]
 
-        # 2. Mapear cada elemento de G al índice de su clase lateral en 'cosets'
-        elem_to_coset = {}
-        for idx, c in enumerate(cosets):
-            for name in c:
-                elem_to_coset[name] = idx
-
-        # 3. Construir la tabla de Cayley del grupo cociente
-        quotient_cayley = []
-        for i, c1 in enumerate(cosets):
-            row = []
-            rep1_idx = self.gelements.index(c1[0])
-            for j, c2 in enumerate(cosets):
-                rep2_idx = self.gelements.index(c2[0])
-                # Producto en el grupo padre: g1 * g2
-                prod_idx = self.gcayley[rep1_idx][rep2_idx]
-                prod_name = self.gelements[prod_idx]
-                row.append(elem_to_coset[prod_name])
-            quotient_cayley.append(row)
-
-        # 4. Asignar nombres representativos a los cosets, p. ej. "{e, r}" o "gH"
-        quotient_names = [f"{{{','.join(str(e) for e in c)}}}" for c in cosets]
+        # 3. Coset names, e.g. "{e,r}"
+        quotient_names = [f"{{{','.join(str(self.gelements[i]) for i in c)}}}" for c in cosets]
 
         return CayleyGroup(quotient_cayley, quotient_names, _skip_validation=True)
 
@@ -1379,7 +1254,7 @@ class Element:
         self.element = element
         self.group = group
 
-        # Gestión segura del índice según la naturaleza del grupo
+        # Safe index handling depending on the kind of group
         if hasattr(group, "elements") and isinstance(group.elements, list):
             self.index = group.elements.index(element)
         else:
@@ -1400,12 +1275,19 @@ class Element:
             raise ValueError(__errorcolor__+"n must be an integer")
         if k == 0:
             return Element(self.group.identity(), self.group)
-        
-        base = self if k > 0 else self.inverse()
-        p = base
-        for _ in range(abs(k) - 1):
-            p = p * base
-        return p
+
+        base = (self if k > 0 else self.inverse()).element
+        k = abs(k)
+        op = self.group.operation
+        result = None
+        # Exponentiation by squaring
+        while k:
+            if k & 1:
+                result = base if result is None else op(result, base)
+            k >>= 1
+            if k:
+                base = op(base, base)
+        return Element(result, self.group)
 
     def __eq__(self, other):
         if not isinstance(other, Element):
@@ -1421,7 +1303,13 @@ class Element:
         return Element(inv, self.group)
 
     def order(self):
-        return self.group.element_orders()[self.index]
+        e = self.group.identity()
+        p = self.element
+        o = 1
+        while p != e:
+            p = self.group.operation(p, self.element)
+            o += 1
+        return o
 
 class Automorphism:
 
@@ -1475,7 +1363,7 @@ def _is_closed(tabla):
 def _check_cayley_group(tabla):
     n = len(tabla)
 
-    # 1. Clausura
+    # 1. Closure
     for fila in tabla:
         if len(fila) != n:
             return (False,"ClosingError")
@@ -1483,61 +1371,42 @@ def _check_cayley_group(tabla):
             if not (0 <= x < n):
                 return (False,"ClosingError")
 
-    # 2. Cada fila y columna debe ser una permutación
+    # 2. Every row and column must be a permutation
     conjunto = set(range(n))
 
-    for fila in tabla:
+    for i, fila in enumerate(tabla):
         if set(fila) != conjunto:
-            return (False,f"UniquenessError – row {tabla.index(fila)}")
+            return (False,f"UniquenessError – row {i}")
 
-    for j in range(n):
-        columna = {tabla[i][j] for i in range(n)}
-        if columna != conjunto:
+    for j, columna in enumerate(zip(*tabla)):
+        if set(columna) != conjunto:
             return (False,f"UniquenessError – column {j}")
 
-    # 3. Buscar neutro
+    # 3. Find the identity
+    identidad = list(range(n))
     neutro = None
 
     for e in range(n):
-        ok = True
-
-        for a in range(n):
-            if tabla[e][a] != a:
-                ok = False
-                break
-            if tabla[a][e] != a:
-                ok = False
-                break
-
-        if ok:
+        if list(tabla[e]) == identidad and all(tabla[a][e] == a for a in range(n)):
             neutro = e
             break
 
     if neutro is None:
         return (False,"IndentityError – no identity element found")
 
-    # 4. Inversos
+    # 4. Inverses
     for a in range(n):
-        existe = False
+        b = list(tabla[a]).index(neutro)
+        if tabla[b][a] != neutro:
+            return (False,f"InverseError – ({a},{n-1})")
 
-        for b in range(n):
-            if tabla[a][b] == neutro and tabla[b][a] == neutro:
-                existe = True
-                break
-
-        if not existe:
-            return (False,f"InverseError – ({a},{b})")
-
-    # 5. Asociatividad
+    # 5. Associativity (vectorized: one n x n comparison for each a)
+    T = np.asarray(tabla)
     for a in range(n):
-        for b in range(n):
-            for c in range(n):
-
-                izquierda = tabla[tabla[a][b]][c]
-                derecha = tabla[a][tabla[b][c]]
-
-                if izquierda != derecha:
-                    return (False,f"AssociativityError – ({a},{b},{c})")
+        distintos = T[T[a]] != T[a][T]
+        if distintos.any():
+            b, c = np.argwhere(distintos)[0]
+            return (False,f"AssociativityError – ({a},{b},{c})")
 
     return (True,"G is a group")
 
@@ -1546,14 +1415,14 @@ def _check_explicit_group(elements: list, operation) -> tuple[bool, str]:
     if n == 0:
         return False, "EmptySetError – Group cannot be empty"
 
-    # Mapeo rápido elemento -> índice en O(1) para evitar .index()
+    # Fast element -> index map in O(1) to avoid .index()
     elem_to_idx = {elem: i for i, elem in enumerate(elements)}
     
     if len(elem_to_idx) != n:
         return False, "DuplicateElementError – Elements must be unique"
 
-    # 1. CLAUSURA Y TABULACIÓN RÁPIDA O(n²)
-    # Guardamos los resultados como índices para acelerar la comprobación de asociatividad
+    # 1. CLOSURE AND FAST TABULATION O(n²)
+    # Results are stored as indices to speed up the associativity check
     cayley_indices = [[0] * n for _ in range(n)]
     
     for i in range(n):
@@ -1564,12 +1433,12 @@ def _check_explicit_group(elements: list, operation) -> tuple[bool, str]:
                 return False, f"ClosureError – Result of operation({a}, {elements[j]}) is not in group"
             cayley_indices[i][j] = elem_to_idx[res]
 
-    # 2. ELEMENTO NEUTRO O(n)
+    # 2. IDENTITY ELEMENT O(n)
     identity_idx = None
     for e_idx in range(n):
         is_identity = True
         for a_idx in range(n):
-            # e * a == a y a * e == a
+            # e * a == a and a * e == a
             if cayley_indices[e_idx][a_idx] != a_idx or cayley_indices[a_idx][e_idx] != a_idx:
                 is_identity = False
                 break
@@ -1580,7 +1449,7 @@ def _check_explicit_group(elements: list, operation) -> tuple[bool, str]:
     if identity_idx is None:
         return False, "IdentityError – No neutral element found"
 
-    # 3. ELEMENTOS INVERSOS O(n²)
+    # 3. INVERSE ELEMENTS O(n²)
     for a_idx in range(n):
         has_inverse = False
         for b_idx in range(n):
@@ -1590,30 +1459,29 @@ def _check_explicit_group(elements: list, operation) -> tuple[bool, str]:
         if not has_inverse:
             return False, f"InverseError – Element '{elements[a_idx]}' has no inverse"
 
-    # 4. ASOCIATIVIDAD O(n³)
-    # Se evalúa al final porque es el paso más costoso.
+    # 4. ASSOCIATIVITY O(n³), vectorized
+    # Checked last because it is the most expensive step.
+    T = np.array(cayley_indices)
     for a in range(n):
-        for b in range(n):
-            ab = cayley_indices[a][b]
-            for c in range(n):
-                # (a * b) * c == a * (b * c)
-                if cayley_indices[ab][c] != cayley_indices[a][cayley_indices[b][c]]:
-                    return False, f"AssociativityError – Failed for elements ({elements[a]}, {elements[b]}, {elements[c]})"
+        mismatch = T[T[a]] != T[a][T]
+        if mismatch.any():
+            b, c = np.argwhere(mismatch)[0]
+            return False, f"AssociativityError – Failed for elements ({elements[a]}, {elements[b]}, {elements[c]})"
 
     return True, "Valid Group"
 
 def _subset(G, elements):
-    return [[G[r][c] for c in elements] for r in elements]
+    return [[row[c] for c in elements] for row in (G[r] for r in elements)]
 
 def _form_subgroup(G,elements):
-    # Por propiedades de los subgrupos, solo hace falta comprobar la clausura, el resto se heredan del grupo principal.
+    # By the properties of subgroups, only closure must be checked; the rest is inherited from the main group.
     return _is_closed(_reset_renaming(_subset(G,elements)))
 
 def _sign(p):
     """
-    Devuelve:
-        1  -> permutación par
-       -1  -> permutación impar
+    Returns:
+        1  -> even permutation
+       -1  -> odd permutation
     """
     inv = 0
     n = len(p)
@@ -1626,26 +1494,20 @@ def _sign(p):
     return 1 if inv % 2 == 0 else -1
 
 def _renamed_elements(G,L):
-    renamed_G = []
-    for I in G:
-        H = []
-        for i in I:
-            H.append(L[i])
-        renamed_G.append(H)
-    return renamed_G
+    return [[L[i] for i in I] for I in G]
 
 def _get_elements(G):
     """
-    Devuelve una lista con todos los elementos/nombres únicos que aparecen
-    dentro de la tabla de Cayley G, conservando el orden de primera aparición.
+    Returns a list with all the unique elements/names that appear
+    in the Cayley table G, keeping the order of first appearance.
     
-    Parámetros:
-        G: Lista de listas que representa la tabla de Cayley.
+    Parameters:
+        G: List of lists representing the Cayley table.
         
-    Devuelve:
-        Lista con los elementos únicos del grupo.
+    Returns:
+        List with the unique elements of the group.
     """
-    # dict.fromkeys() elimina duplicados preservando el orden de aparición
+    # dict.fromkeys() removes duplicates preserving the order of appearance
     return list(dict.fromkeys(e for fila in G for e in fila))
 
 def _min_div(n):
@@ -1654,14 +1516,209 @@ def _min_div(n):
             return i
     return n
 
+def _cayley_layout(cayley, gens):
+    """
+    Positions for the nodes of a Cayley graph. Several symmetric drawings are
+    built and the most readable one (fewest crossings and overlaps) is returned.
+    """
+    import networkx as nx
+
+    n = len(cayley)
+    if n == 1:
+        return np.zeros((1, 2))
+
+    edges = sorted({tuple(sorted((x, cayley[x][g]))) for x in range(n) for g in gens if cayley[x][g] != x})
+    graph = nx.Graph(edges)
+    graph.add_nodes_from(range(n))
+    E = np.array(edges)
+
+    def polygon(k, radius=1.0, phase=0.0):
+        angles = np.pi/2 + phase - 2*np.pi*np.arange(k)/k
+        return radius*np.column_stack((np.cos(angles), np.sin(angles)))
+
+    def cycles(g):
+        # Cycles of the right multiplication by g (left cosets of <g>)
+        seen, result = set(), []
+        for x in range(n):
+            if x not in seen:
+                cycle = [x]
+                while cayley[cycle[-1]][g] != x:
+                    cycle.append(cayley[cycle[-1]][g])
+                seen.update(cycle)
+                result.append(cycle)
+        return result
+
+    def coset_layouts(g):
+        blocks = cycles(g)
+        m, k = len(blocks[0]), len(blocks)
+        block_of = {x: i for i, block in enumerate(blocks) for x in block}
+
+        # Order the cosets by proximity, remembering the edge used to reach each one
+        order, parent = [0], {}
+        for i in order:
+            for x in blocks[i]:
+                for h in gens:
+                    j = block_of[cayley[x][h]]
+                    if j != 0 and j not in parent:
+                        parent[j] = (x, cayley[x][h])
+                        order.append(j)
+
+        # 1. Concentric polygons, turned so that the connecting edges are radial
+        for direction in (1, -1):
+            for twist in (0.0, np.pi/m):
+                P = np.zeros((n, 2))
+                angle = {}
+                for level, i in enumerate(order):
+                    block = blocks[i]
+                    if level == 0:
+                        start, step, base = 0, 1, 0.0
+                    else:
+                        x, y = parent[i]
+                        start, base = block.index(y), angle[x] + twist
+                        step = direction
+                    radius = 1.0 - 0.7*level/max(k - 1, 1)
+                    for t in range(m):
+                        v = block[(start + step*t) % m]
+                        angle[v] = base + 2*np.pi*t/m
+                        P[v] = radius*np.array((np.sin(angle[v]), np.cos(angle[v])))
+                yield P
+
+        # 2. Small polygons placed around a circle
+        if k > 2 and m > 1:
+            centers = polygon(k)
+            small = 0.8*np.sin(np.pi/k) if m > 2 else 0.5*np.sin(np.pi/k)
+            position = {i: level for level, i in enumerate(order)}
+            for direction in (1, -1):
+                P = np.zeros((n, 2))
+                for i, block in enumerate(blocks):
+                    corners = polygon(m, small)
+                    block = block[::direction]
+                    # Rotate the polygon so that its vertices face their neighbours
+                    def cost(shift):
+                        total = 0.0
+                        for t, x in enumerate(block):
+                            here = centers[position[i]] + corners[(t + shift) % m]
+                            for h in gens:
+                                j = block_of[cayley[x][h]]
+                                if j != i:
+                                    total += np.linalg.norm(here - centers[position[j]])
+                        return total
+                    shift = min(range(m), key=cost)
+                    for t, x in enumerate(block):
+                        P[x] = centers[position[i]] + corners[(t + shift) % m]
+                yield P
+
+    def planar_layouts():
+        # Tutte embedding: crossing-free drawing of planar graphs, seen "through a face"
+        planar, embedding = nx.check_planarity(graph)
+        if not planar or n < 4 or not nx.is_biconnected(graph):
+            return
+        seen, faces = set(), []
+        for u, v in list(embedding.edges()):
+            if (u, v) not in seen:
+                faces.append(embedding.traverse_face(u, v, mark_half_edges=seen))
+        by_size = {}
+        for face in faces:
+            if len(set(face)) == len(face) > 2:
+                by_size.setdefault(len(face), face)
+        for size in sorted(by_size, reverse=True)[:3]:
+            face = by_size[size]
+            fixed = np.zeros((n, 2))
+            fixed[face] = polygon(size, phase=np.pi/size)
+            A = np.eye(n)
+            for v in range(n):
+                if v not in face:
+                    neighbours = list(graph[v])
+                    A[v, neighbours] = -1.0/len(neighbours)
+            P = np.linalg.solve(A, fixed)
+            dist = np.linalg.norm(P[:, None] - P[None], axis=2)
+            if dist[dist > 0].min() < (0.3 if n <= 20 else 0.15):
+                # Spread out the crowded center
+                radius = np.linalg.norm(P, axis=1, keepdims=True)
+                P = P*np.maximum(radius, 1e-9)**-0.4
+            yield P
+
+    def stress_layout():
+        # Stress majorization: drawn distances follow the distances in the graph
+        D = np.full((n, n), float(n))
+        for u, lengths in nx.all_pairs_shortest_path_length(graph):
+            D[u, list(lengths)] = list(lengths.values())
+        W = 1.0/(D + np.eye(n))**2
+        np.fill_diagonal(W, 0.0)
+        inverse = np.linalg.pinv(np.diag(W.sum(axis=1)) - W)
+        P = np.random.default_rng(0).random((n, 2))
+        for _ in range(200):
+            dist = np.linalg.norm(P[:, None] - P[None], axis=2)
+            B = -W*D/np.where(dist > 1e-9, dist, np.inf)
+            np.fill_diagonal(B, 0.0)
+            np.fill_diagonal(B, -B.sum(axis=1))
+            P = inverse @ B @ P
+        return P
+
+    def normalize(P):
+        P = P - P.mean(axis=0)
+        return P/max(np.abs(P).max(), 1e-9)
+
+    def penalty(P):
+        a, b = P[E[:, 0]], P[E[:, 1]]
+        d = b - a
+
+        def side(points):
+            rel = points[None] - a[:, None]
+            return d[:, None, 0]*rel[..., 1] - d[:, None, 1]*rel[..., 0]
+
+        sa, sb = side(a), side(b)
+        split = (sa*sb < -1e-12)
+        crossings = np.count_nonzero(split & split.T)//2
+
+        # Nodes lying on (or very near) edges that are not theirs
+        radius = 0.11 if n <= 20 else 0.055     # Approximate size of a drawn node
+        rel = P[None] - a[:, None]
+        t = np.clip((rel*d[:, None]).sum(axis=2)/np.maximum((d*d).sum(axis=1), 1e-12)[:, None], 0, 1)
+        gap = np.linalg.norm(rel - t[..., None]*d[:, None], axis=2)
+        gap[np.arange(len(E)), E[:, 0]] = np.inf
+        gap[np.arange(len(E)), E[:, 1]] = np.inf
+        hidden = np.clip(1 - gap/(1.5*radius), 0, None).sum()
+
+        dist = np.linalg.norm(P[:, None] - P[None], axis=2)
+        np.fill_diagonal(dist, np.inf)
+        crowded = np.clip(1 - dist.min(axis=1)/(3.15*radius), 0, None).sum()
+
+        lengths = np.linalg.norm(d, axis=1)
+        unevenness = lengths.std()/max(lengths.mean(), 1e-9)
+
+        return 4*crossings + 12*hidden + 18*crowded + 2*unevenness - 6*symmetry(P)
+
+    def symmetry(P):
+        # Average fraction of nodes preserved by some rotations and a mirror image
+        maps = [np.array(((np.cos(t), -np.sin(t)), (np.sin(t), np.cos(t))))
+                for t in (2*np.pi/k for k in (2, 3, 4, 5, 6))]
+        maps.append(np.diag((-1.0, 1.0)))
+        scores = [(np.linalg.norm((P @ M.T)[:, None] - P[None], axis=2).min(axis=1) < 0.03).mean() for M in maps]
+        return sum(sorted(scores)[-3:])/3
+
+    if len(gens) == 1 and len(cycles(gens[0])) == 1:
+        return polygon(n)[np.argsort(cycles(gens[0])[0])]
+
+    if n > 200:     # Too large to compare drawings
+        return normalize(stress_layout())
+
+    candidates = [P for g in gens for P in coset_layouts(g)]
+    candidates += list(planar_layouts())
+    scored = [(penalty(P), P) for P in map(normalize, candidates)]
+    # The force-like drawing is irregular: it must be clearly better to be chosen
+    stress = normalize(stress_layout())
+    scored.append((penalty(stress) + 15, stress))
+    return min(scored, key=lambda item: item[0])[1]
+
 def _graded_power_set_with_id(orders):
 
-    # Principios
+    # Setup
     n = len(orders)
     m = _min_div(n)
     e = orders.index(1)
 
-    # Posibles órdenes de subgrupos (Lagrange)
+    # Possible subgroup orders (Lagrange)
     R = []
     for r in range(int(n/m)):
         if n%(r+1)==0:
@@ -1674,7 +1731,7 @@ def _graded_power_set_with_id(orders):
 
     P = []
 
-    # Bucle principal
+    # Main loop
     for rm in Rm:
         E = []
         for el in range(1,n):
@@ -1687,13 +1744,9 @@ def _graded_power_set_with_id(orders):
     return P
 
 def _is_closed_subset(G_cayley, indices):
-    """Comprueba clausura en O(|H|^2) usando un conjunto de índices."""
+    """Checks closure in O(|H|^2) using a set of indices."""
     indices_set = set(indices)
-    for i in indices:
-        for j in indices:
-            if G_cayley[i][j] not in indices_set:
-                return False
-    return True
+    return all(indices_set.issuperset(map(G_cayley[i].__getitem__, indices)) for i in indices)
 
 def _operate_cosets(G,C,A,B):
     a = A[0]
@@ -1709,46 +1762,29 @@ def _subgroup_generated_by(cayley, generators_indices):
 
     generated = set(generators_indices)
     queue = list(generators_indices)
-    
-    while queue:
 
-        current = queue.pop(0)
-
+    # In a finite group, right multiplication by the generators is enough
+    for current in queue:
+        row = cayley[current]
         for g in generators_indices:
+            prod = row[g]
+            if prod not in generated:
+                generated.add(prod)
+                queue.append(prod)
 
-            prod1 = cayley[current][g]
-            prod2 = cayley[g][current]
-            
-            if prod1 not in generated:
-                generated.add(prod1)
-                queue.append(prod1)
-
-            if prod2 not in generated:
-                generated.add(prod2)
-                queue.append(prod2)
-                
-    return sorted(list(generated))
+    return sorted(generated)
 
 
 #################### PRODUCTS ####################
 
 def direct_product(A:CayleyGroup,B:CayleyGroup):
-    G = []
-    n, m = A.order(), B.order()
+    m = B.order()
 
-    for a1 in range(n):
-        for b1 in range(m):
-            g = []
-            for a2 in range(n):
-                for b2 in range(m):
-                    x2 = (a1,b1)
-                    g.append( (A.cayley[a1][a2])*m+(B.cayley[b1][b2]) )
-            G.append(g)
+    G = [[a * m + b for a in row_a for b in row_b]
+         for row_a in A.cayley for row_b in B.cayley]
 
-    names = []
-    for a in range(n):
-        for b in range(m):
-            names.append(str(A.elements[a])+","+str(B.elements[b]))
+    names_B = [str(b) for b in B.elements]
+    names = [a + "," + b for a in map(str, A.elements) for b in names_B]
 
     return CayleyGroup(G,names,_skip_validation=True)
 
@@ -1763,30 +1799,23 @@ def direct_power(G:CayleyGroup,n):
             H = direct_product(H,G)
         return H
     else:
-        raise ValueError(__errorcolor__+"n must be a possitive integer.")
+        raise ValueError(__errorcolor__+"n must be a positive integer.")
 
 def semidirect_product(A: CayleyGroup, B: CayleyGroup, f: AutomorphismFunction):
-    G = []
     n, m = A.order(), B.order()
 
     phi_list = f.phi if hasattr(f, "phi") else f
 
+    G = []
     for a1 in range(n):
+        row_a = A.cayley[a1]
         for b1 in range(m):
-            g = []
-            phi_b1 = phi_list[b1]
-            for a2 in range(n):
-                for b2 in range(m):
-                    a2_trans = phi_b1[a2]
-                    a_prod = A.cayley[a1][a2_trans]
-                    b_prod = B.cayley[b1][b2]
-                    g.append(a_prod * m + b_prod)
-            G.append(g)
+            left = [row_a[x] * m for x in phi_list[b1][:n]]
+            row_b = B.cayley[b1]
+            G.append([a + b for a in left for b in row_b])
 
-    names = []
-    for a in range(n):
-        for b in range(m):
-            names.append(str(A.elements[a]) + "," + str(B.elements[b]))
+    names_B = [str(b) for b in B.elements]
+    names = [a + "," + b for a in map(str, A.elements) for b in names_B]
 
     return CayleyGroup(G, names, _skip_validation=True)
 
@@ -1794,7 +1823,7 @@ def semidirect_product(A: CayleyGroup, B: CayleyGroup, f: AutomorphismFunction):
 #################### ISOMORPHISMS ####################
 
 def are_isomorphic(G: Group, H: Group) -> bool:
-    """Devuelve True si los grupos G y H son isomorfos, False en caso contrario."""
+    """Returns True if the groups G and H are isomorphic, False otherwise."""
     if not isinstance(G, Group) or not isinstance(H, Group):
         raise TypeError(__errorcolor__ + "Both arguments must be instances of Group")
     return G.is_isomorphic_to(H)
@@ -1814,13 +1843,13 @@ def cyclic_group(n):
 
 def symmetric_group(n):
 
-    # Lista de todas las permutaciones
+    # List of all permutations
     perms = list(permutations(range(n)))
 
-    # Diccionario permutación -> índice
+    # Dictionary permutation -> index
     index = {p: i for i, p in enumerate(perms)}
 
-    # Tabla
+    # Table
     G = []
 
     for p in perms:
@@ -1873,7 +1902,7 @@ def dihedric_group(n):
 
 def quaternion_group():
 
-    # Multiplicación para la parte positiva
+    # Multiplication for the positive part
     base = {
         (0,0):( 1,0),
         (0,1):( 1,1),
@@ -1929,7 +1958,7 @@ def quaternion_group():
 def units_group(n):
 
     if n <= 1:
-        raise ValueError("n debe ser mayor que 1")
+        raise ValueError("n must be greater than 1")
     
     elems = [x for x in range(1, n) if gcd(x, n) == 1]
     index = {g: i for i, g in enumerate(elems)}
@@ -1945,13 +1974,13 @@ def units_group(n):
 
 def dicyclic_group(n):
     """
-    Genera la tabla de Cayley del grupo dicíclico Dic_n (de orden 4n).
-    Presentación: <a, x | a^(2n) = 1, x^2 = a^n, x^-1 a x = a^-1>
+    Builds the Cayley table of the dicyclic group Dic_n (of order 4n).
+    Presentation: <a, x | a^(2n) = 1, x^2 = a^n, x^-1 a x = a^-1>
     """
     if n < 1:
-        raise ValueError(__errorcolor__+"n debe ser un entero positivo")
+        raise ValueError(__errorcolor__+"n must be a positive integer")
         
-    # Elementos representados como pares (k, e) donde 0 <= k < 2n y e en {0, 1}
+    # Elements are pairs (k, e) with 0 <= k < 2n and e in {0, 1}
     # (k, 0) -> a^k
     # (k, 1) -> a^k * x
     elems = [(k, 0) for k in range(2 * n)] + [(k, 1) for k in range(2 * n)]
@@ -2010,8 +2039,8 @@ def _renaming_C(n):
 
 def _renaming_S(n):
     """
-    Renombrado para S_n en notación de ciclos.
-    Coincide con el orden de elementos de generate_group_S(n).
+    Cycle notation names for S_n.
+    Matches the element order of symmetric_group(n).
     """
     def tuple_to_cycle(p):
         visited = [False] * len(p)
@@ -2022,7 +2051,7 @@ def _renaming_S(n):
                 cycle = []
                 while not visited[curr]:
                     visited[curr] = True
-                    cycle.append(curr + 1)  # Usamos representación 1-based (1..n)
+                    cycle.append(curr + 1)  # 1-based representation (1..n)
                     curr = p[curr]
                 if len(cycle) > 1:
                     cycles.append("(" + "".join(map(str, cycle)) + ")")
@@ -2033,8 +2062,8 @@ def _renaming_S(n):
 
 def _renaming_A(n):
     """
-    Renombrado para A_n en notación de ciclos.
-    Coincide con el orden de elementos de generate_group_A(n).
+    Cycle notation names for A_n.
+    Matches the element order of alternating_group(n).
     """
     def tuple_to_cycle(p):
         visited = [False] * len(p)
@@ -2056,7 +2085,7 @@ def _renaming_A(n):
 
 def _renaming_D(n):
     r = []
-    # Rotaciones
+    # Rotations
     for k in range(n):
         if k == 0:
             r.append(r"e")
@@ -2065,7 +2094,7 @@ def _renaming_D(n):
         else:
             r.append(rf"r^{{{k}}}")
             
-    # Reflexiones
+    # Reflections
     for k in range(n):
         if k == 0:
             r.append(r"s")
@@ -2106,4 +2135,3 @@ def _reset_renaming(G):
     for i in range(len(l)):
         D[l[i]]=i
     return _renamed_elements(G,D)
-
